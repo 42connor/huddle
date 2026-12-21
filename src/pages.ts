@@ -9,6 +9,7 @@ import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, 
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
+import { gettingThere, googlePlace, liveProvider, MAPS, MODES, type Mode } from "./maps.js";
 
 const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">`;
 
@@ -87,6 +88,15 @@ code{font:14px ui-monospace,Menlo,monospace;word-break:break-all;background:var(
  .evmain{padding:40px 48px 80px}
 }
 .center{max-width:480px;margin:0 auto;padding:12px 20px 60px}
+/* getting there */
+.go{margin-top:12px;display:grid;gap:10px}.go-apps{display:flex;gap:8px;flex-wrap:wrap}.fact .go-apps a.btn{text-decoration:none;color:var(--ink)}
+.go-apps .btn svg{width:16px;height:16px;flex:0 0 auto}
+.go-modes{display:none;gap:6px;flex-wrap:wrap}.go.js .go-modes{display:flex}
+.go-modes button{border:1.5px solid var(--line);background:#fff;border-radius:999px;padding:5px 12px;font:600 14px Onest,sans-serif;color:var(--ink2);cursor:pointer}
+.go-modes button[aria-pressed=true]{border-color:var(--ink);background:var(--ink);color:#fff}
+.go-eta{font-size:15px;color:var(--ink2)}.credit{display:block;font-size:12px;color:var(--ink3)}.fact .credit a{color:var(--ink3)}
+.tag{display:inline-block;background:var(--t-bg);color:var(--t-fg);border-radius:999px;padding:1px 9px;font-size:13px;font-weight:700;margin-left:6px;vertical-align:1px}
+.mid{font-size:15px;color:var(--ink2);margin:4px 0 12px}
 `;
 
 export const CLIENT_JS = `
@@ -94,6 +104,7 @@ document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',a
 document.querySelectorAll('[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{if(!confirm(f.dataset.confirm))e.preventDefault()}));
 document.querySelectorAll('input[data-iso]').forEach(i=>{const h=i.form.querySelector('[name="'+i.dataset.iso+'"]');const s=()=>{h.value=i.value?new Date(i.value).toISOString():''};i.addEventListener('input',s);s()});
 document.querySelectorAll('[data-local]').forEach(x=>{try{const z=Intl.DateTimeFormat().resolvedOptions().timeZone;if(z&&z!==x.dataset.tz){x.textContent=new Date(x.dataset.local).toLocaleString('en-US',{weekday:'short',hour:'numeric',minute:'2-digit',timeZone:z})+' your time';x.hidden=false;x.style.display='block'}}catch{}});
+document.querySelectorAll('[data-go]').forEach(g=>{g.classList.add('js');const apps=[...g.querySelectorAll('[data-app]')],ms=[...g.querySelectorAll('[data-mode]')];if(/iPhone|iPad|Macintosh/.test(navigator.userAgent)){const a=g.querySelector('[data-app=apple]');a.parentNode.prepend(a)}ms.forEach(m=>m.addEventListener('click',()=>{const on=m.getAttribute('aria-pressed')!=='true';ms.forEach(x=>x.setAttribute('aria-pressed',String(x===m&&on)));apps.forEach(a=>{a.href=on?a.dataset[m.dataset.mode]:a.dataset.any});const t=g.querySelector('.go-eta');if(t)t.textContent=on?t.dataset[m.dataset.mode]:t.dataset.any}))});
 document.querySelectorAll('input[name=tz]').forEach(i=>{try{i.value=Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}});
 if(document.body.dataset.needTz){try{fetch('/me/tz',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'tz='+encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)})}catch{}}
 function shrink(file){return new Promise(r=>{if(!/^image\\//.test(file.type)||file.type==='image/gif'){r(file);return}const img=new Image();img.onload=()=>{const m=1600,s=Math.min(1,m/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(b=>r(b?new File([b],'photo.jpg',{type:'image/jpeg'}):file),'image/jpeg',.85)};img.onerror=()=>r(file);img.src=URL.createObjectURL(file)})}
@@ -490,6 +501,21 @@ function guestAvatar(db: DB, g: Invite) {
   return u ? `<a href="/@${esc(u.username)}">${inner}</a>` : `<div>${inner}</div>`;
 }
 
+/** Rough times come from OpenStreetMap data when Huddle has no maps key; its licence asks for credit. */
+const osmCredit = () => (!liveProvider() && MAPS.geocoder === "osm" ? ` <span class="credit">Rough times; map data © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></span>` : "");
+const cap = (s: string) => s.replace(/^./, (c) => c.toUpperCase());
+const MODE_LABEL: Record<Mode, string> = { drive: "Drive", transit: "Transit", walk: "Walk", bike: "Bike" };
+const PIN_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 2a7 7 0 0 0-7 7c0 5.2 7 13 7 13s7-7.8 7-13a7 7 0 0 0-7-7Zm0 9.5A2.5 2.5 0 1 1 12 6.5a2.5 2.5 0 0 1 0 5Z"/></svg>`;
+
+/** Directions that open in Google Maps or Apple Maps, a travel mode to pick, and how far it is for whoever's looking. */
+function goBlock(go: NonNullable<ReturnType<typeof gettingThere>>) {
+  const app = (k: "google" | "apple", label: string) =>
+    `<a class="btn sm alt" data-app="${k}" href="${esc(go[k])}" data-any="${esc(go[k])}"${MODES.map((m) => ` data-${m}="${esc(go.byMode[m][k])}"`).join("")} target="_blank" rel="noopener">${PIN_ICON}${label}</a>`;
+  return `<div class="go" data-go><div class="go-apps">${app("google", "Google Maps")}${app("apple", "Apple Maps")}</div>
+<div class="go-modes" role="group" aria-label="Getting there by">${MODES.map((m) => `<button type="button" data-mode="${m}" aria-pressed="false">${MODE_LABEL[m]}</button>`).join("")}</div>
+${go.fromYou ? `<span class="go-eta" data-any="${esc(cap(go.fromYou))}"${MODES.map((m) => ` data-${m}="${esc(cap(go.fromYouByMode![m]))}"`).join("")}>${esc(cap(go.fromYou))}</span>${osmCredit()}` : ""}</div>`;
+}
+
 export function eventPage(d: EventPageData) {
   const { db, ev, who, me, url } = d;
   const t = THEME[ev.theme] ?? THEME.tomato;
@@ -505,6 +531,7 @@ export function eventPage(d: EventPageData) {
   const seeNames = amHost || ev.guestList === "all" || (ev.guestList === "guests" && !!g && ["yes", "maybe"].includes(g.status));
   const mapQ = place && (place.address ?? (place.hidden ? undefined : place.name));
   const online = callView(ev, seesLink(ev, amHost || going || g?.status === "maybe"));
+  const go = ev.place && !ev.placeTbd ? gettingThere(place, who.user) : undefined;
   const self = `/e/${ev.id}`;
 
   const poster = `${ev.posterId ? `<img src="/b/${esc(ev.posterId)}" alt="">` : `<span class="emo">${esc(ev.emoji ?? "✨")}</span>`}<a class="mark" href="/">huddle</a>`;
@@ -543,13 +570,13 @@ ${maybe.length ? `<p class="muted small" style="margin-top:16px">Maybe: ${maybe.
           const can = inIt && !p.closed && open;
           const t = p.kind === "where" ? tally(db, ev, p) : undefined;
           const meta = (o: { id: string }) => t?.options.find((x) => x.id === o.id);
-          return `<div class="poll" style="margin-bottom:18px"><h3 style="margin-bottom:10px">${esc(p.q)}${p.closed ? ` <span class="muted small" style="font-family:Onest;font-weight:600">closed</span>` : ""}</h3>${t && !p.closed ? `<p class="muted small" style="margin:-4px 0 12px">${esc(t.decides.replace(/^./, (c) => c.toUpperCase()))}${t.closes ? `, by ${esc(t.closes)}` : ""}.</p>` : ""}${t && !t.options.length ? `<p class="muted">Nothing pitched yet.</p>` : ""}
+          return `<div class="poll" style="margin-bottom:18px"><h3 style="margin-bottom:10px">${esc(p.q)}${p.closed ? ` <span class="muted small" style="font-family:Onest;font-weight:600">closed</span>` : ""}</h3>${t && !p.closed ? `<p class="muted small" style="margin:-4px 0 12px">${esc(t.decides.replace(/^./, (c) => c.toUpperCase()))}${t.closes ? `, by ${esc(t.closes)}` : ""}.</p>` : ""}${t && !t.options.length ? `<p class="muted">Nothing pitched yet.</p>` : ""}${t?.middle && !p.closed ? `<p class="mid">Meet in the middle: <a href="${esc(t.middle.google)}" target="_blank" rel="noopener">${esc(t.middle.for)} on Google Maps</a> · <a href="${esc(t.middle.apple)}" target="_blank" rel="noopener">Apple Maps</a>${osmCredit()}</p>` : ""}
 <form method="post" action="${self}/vote"><input type="hidden" name="poll" value="${esc(p.id)}">${p.options
             .map((o) => {
               const n = (p.votes[o.id] ?? []).length;
-              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}${meta(o) ? `<span class="muted small" style="display:block;font-weight:400">${[meta(o)!.place?.cuisine, meta(o)!.place?.price, meta(o)!.place?.rating ? `★ ${meta(o)!.place!.rating}` : "", meta(o)!.why, meta(o)!.pitchedBy ? `pitched by ${firstName({ name: meta(o)!.pitchedBy! })}` : "", meta(o)!.vetoes ? `${meta(o)!.vetoes} would rather not` : ""].filter(Boolean).map(esc).join(" · ")}${meta(o)!.place?.url ? ` · <a href="${esc(meta(o)!.place!.url)}" target="_blank" rel="noopener">map / reviews</a>` : ""}</span>` : ""}</span><span class="muted small">${n}</span></label>${(amHost || (p.kind === "where" && who.user && p.decide === who.user.id)) && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
+              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}${t?.fairestId === o.id ? `<span class="tag">Fairest trip</span>` : ""}${meta(o) ? `<span class="muted small" style="display:block;font-weight:400">${[meta(o)!.place?.cuisine, meta(o)!.place?.price, meta(o)!.place?.rating ? `★ ${meta(o)!.place!.rating}` : "", meta(o)!.why, meta(o)!.pitchedBy ? `pitched by ${firstName({ name: meta(o)!.pitchedBy! })}` : "", meta(o)!.vetoes ? `${meta(o)!.vetoes} would rather not` : "", meta(o)!.travel ? `longest trip about ${meta(o)!.travel!.longest}` : ""].filter(Boolean).map(esc).join(" · ")}${meta(o)!.place?.url ? ` · <a href="${esc(meta(o)!.place!.url)}" target="_blank" rel="noopener">map / reviews</a>` : ""}</span>` : ""}</span><span class="muted small">${n}</span></label>${(amHost || (p.kind === "where" && who.user && p.decide === who.user.id)) && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
             })
-            .join("")}${can && p.options.length ? `<button class="btn sm">Vote</button>` : ""}</form>${p.kind === "where" && can && who.user ? `<form method="post" action="${self}/pitch" class="row" style="margin-top:10px;flex-wrap:nowrap"><input type="hidden" name="poll" value="${esc(p.id)}"><input name="pitch" maxlength="80" placeholder="Pitch a spot or a craving" required style="flex:1;min-width:0"><button class="btn sm">Pitch</button></form>` : ""}</div>`;
+            .join("")}${can && p.options.length ? `<button class="btn sm">Vote</button>` : ""}</form>${p.kind === "where" && can && who.user ? `<form method="post" action="${self}/pitch" class="row" style="margin-top:10px;flex-wrap:nowrap"><input type="hidden" name="poll" value="${esc(p.id)}"><input name="pitch" maxlength="80" placeholder="A spot, a craving or a maps link" required style="flex:1;min-width:0"><button class="btn sm">Pitch</button></form>` : ""}</div>`;
         })
         .join("")}</section>`
     : "";
@@ -633,7 +660,7 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 <div class="facts">
 <div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${isSettled(ev) && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
 ${online ? `<div class="fact"><b>On ${esc(online.on)}</b>${online.how ? `<span style="display:block">${esc(online.how)}</span>` : ""}${online.url ? `<a class="btn sm" href="${esc(online.url)}" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none;color:#fff">Join on ${esc(online.on)}</a>` : `<span style="display:block">${esc(online.link ?? "")}</span>`}</div>` : ""}
-${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">Pitch a spot</a></div>` : place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place.address)}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}</div>` : ""}
+${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">Pitch a spot</a></div>` : place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="${esc(googlePlace(place))}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ && !go ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}${go ? goBlock(go) : ""}</div>` : ""}
 <div class="fact row" style="gap:8px">${hosts.map((h) => avatar(h.name, h.photoId)).join("")}<span>Hosted by ${hosts.map((h) => `<a href="/@${esc(h.username)}">${esc(h.name)}</a>`).join(" and ")}</span></div>
 </div>
 ${rsvp}
@@ -710,6 +737,7 @@ ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <label>Who sees who's coming</label><select name="guestList">${(editing ? [] : [["", "Match who it's for"]]).concat([["all", "Everyone who can see the plan"], ["guests", "Only people going"], ["count", "No one, just the numbers"]]).map(([v, l]) => `<option value="${v}"${(editing ? ev?.guestList : "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Place</label><input name="placeName" maxlength="80" value="${esc(ev?.place?.name)}" placeholder="Mission Bowling Club">
 <label>Address</label><input name="address" maxlength="160" value="${esc(ev?.place?.address)}">
+<label>Maps link <span class="muted" style="font-weight:400">(optional: paste a Google Maps or Apple Maps link and Huddle fills in the place)</span></label><input name="placeUrl" maxlength="300" inputmode="url" value="${esc(ev?.place?.url)}" placeholder="https://maps.app.goo.gl/…">
 <label>Who sees where it is</label><select name="placeShown">${(editing ? [] : [["", "Match who it's for"]]).concat([["all", "Everyone who can see the plan"], ["name", "Everyone sees the place, the address once they're going"], ["going", "Only people going"]]).map(([v, l]) => `<option value="${v}"${(editing ? ev?.placeShown : "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Online <span class="muted" style="font-weight:400">(for friends far away; with a place too, it's hybrid)</span></label><select name="platform"><option value="">Not online</option>${CALL_PLATFORMS.map((k) => `<option value="${k}"${ev?.call?.platform === k ? " selected" : ""}>${CALLS[k].label}${k === "jitsi" ? " (Huddle makes the room)" : ""}</option>`).join("")}</select>
 <label>Join link <span class="muted" style="font-weight:400">(optional: your saved room or your agent fills it in)</span></label><input name="callUrl" maxlength="300" value="${esc(ev?.call?.url)}" placeholder="https://discord.gg/…">
