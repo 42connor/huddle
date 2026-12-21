@@ -221,7 +221,7 @@ export function makeApp(opts: AppOptions): Handler {
       if ((m = path.match(/^\/e\/([\w-]+)\/og\.png$/))) {
         const d = store.tx((db) => {
           const ev = db.events.find((e) => e.id === m![1]);
-          return ev && { key: `og:${ev.id}:${ev.updatedAt}`, title: ev.title, theme: ev.theme, when: ev.dateTbd ? "Date to be decided" : fmt(ev.startsAt, ev.tz), where: ev.hideAddress ? ev.area : (ev.place?.name ?? ev.area), host: userById(db, ev.hostId).name };
+          return ev && { key: `og:${ev.id}:${ev.updatedAt}`, title: ev.title, theme: ev.theme, when: ev.dateTbd ? "Date to be decided" : fmt(ev.startsAt, ev.tz), where: ev.placeShown === "going" ? ev.area : (ev.place?.name ?? ev.area), host: userById(db, ev.hostId).name };
         });
         if (!d) return text("Not found", 404);
         return bytes(await cachedPng(d.key, () => posterSvg(d), 1200), "image/png", "public, max-age=300");
@@ -647,6 +647,14 @@ function whoFor(db: DB, ev: EventRec, me: User | undefined, jar: Record<string, 
 const num = (s?: string) => (s && s.trim() !== "" && !isNaN(Number(s)) ? Number(s) : undefined);
 
 /** The host form's fields, as event settings. */
+/** The host form's one "who it's for" choice, as settings. */
+function sharingFrom(v?: string): Pick<Settings, "visibility" | "approval" | "tagAlong"> {
+  if (v === "ask") return { visibility: "link", approval: true, tagAlong: false };
+  if (v === "tagalong") return { visibility: "friends", approval: false, tagAlong: true };
+  const vis = (["invite", "link", "friends"] as const).find((x) => x === v);
+  return vis ? { visibility: vis, approval: false, tagAlong: false } : {};
+}
+
 function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isNew: boolean): Settings {
   const chip = { amount: num(f.chipAmount), note: f.chipNote, venmo: f.venmo, cashapp: f.cashapp, paypal: f.paypal };
   return {
@@ -654,13 +662,14 @@ function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isN
     emoji: f.emoji ?? "",
     theme: (f.theme as Settings["theme"]) || undefined,
     place: { name: f.placeName ?? "", address: f.address || undefined },
-    hideAddress: !!f.hideAddress,
+    placeShown: (["all", "name", "going"] as const).find((v) => v === f.placeShown),
+    linkShown: (["all", "going"] as const).find((v) => v === f.linkShown),
     description: f.description ?? "",
     capacity: num(f.capacity),
+    newFaces: num(f.newFaces) ?? (isNew ? undefined : null),
     waitlist: !!f.waitlist,
     maxPlusOnes: num(f.maxPlusOnes) ?? 0,
-    visibility: (["invite", "link", "friends"] as const).find((v) => v === f.visibility),
-    approval: !!f.approval,
+    ...sharingFrom(f.sharing),
     guestList: (["all", "guests", "count"] as const).find((v) => v === f.guestList),
     questions: (f.questions ?? "").split("\n"),
     chipIn: chip.amount || chip.venmo || chip.cashapp || chip.paypal ? chip : isNew ? undefined : null,
@@ -683,9 +692,9 @@ function formEvent(f: Record<string, string>): Partial<EventRec> {
     endsAt: f.endsAtIso || undefined,
     capacity: num(f.capacity),
     maxPlusOnes: num(f.maxPlusOnes) ?? 0,
-    hideAddress: !!f.hideAddress,
+    placeShown: (["all", "name", "going"] as const).find((v) => v === f.placeShown) ?? "name",
     waitlist: !!f.waitlist,
-    approval: !!f.approval,
+    ...sharingFrom(f.sharing),
     questions: (f.questions ?? "").split("\n").filter((q) => q.trim()).map((q, i) => ({ id: `q${i}`, q: q.replace(/\*$/, ""), required: q.trim().endsWith("*") })),
   } as Partial<EventRec>;
 }

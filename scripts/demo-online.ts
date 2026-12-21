@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileStore } from "../src/store-file.js";
 import { connect, createUser, liveCode, newSession } from "../src/social.js";
-import { planEvent, sendInvites } from "../src/events.js";
+import { planEvent, respond, sendInvites } from "../src/events.js";
 import { pitch } from "../src/online.js";
 import { startNode } from "../src/node.js";
 
@@ -25,7 +25,16 @@ const out = store.tx((db) => {
   sendInvites(db, c, d.id, url);
   pitch(db, d, a, { pitch: "Z&Y", place: { name: "Z&Y", url: "https://www.yelp.com/biz/z-and-y-san-francisco", rating: 4.4, price: "$$", cuisine: "Sichuan" }, why: "best mapo tofu" }, url);
   pitch(db, d, m, { pitch: "tacos", vote: ["sushi"], veto: ["Z&Y"] }, url);
-  return { login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
+  const beach = planEvent(db, c, { idea: "beach", title: "Glenelg Beach", startsAt: t.toISOString(), place: { name: "Glenelg Beach", address: "Moseley Square, Glenelg SA" }, tagAlong: true }).ev;
+  sendInvites(db, c, beach.id, url);
+  respond(db, a, beach.id, { answer: "yes", by: "person" }, url);
+  const wh = planEvent(db, c, { idea: "warehouse party", title: "Warehouse party", startsAt: t.toISOString(), place: { name: "The Warehouse", address: "12 Dock St" }, visibility: "link", approval: true, capacity: 20 }).ev;
+  const z = createUser(db, { name: "Zara Okafor", username: "zara" }).user;
+  Object.assign(z, { bio: "Just moved from Lagos, looking for people to dance with", job: "Product designer", homeArea: "Adelaide CBD", interests: ["house music", "bouldering", "film photography", "bowling"], prompts: [{ q: "Perfect Saturday", a: "Market, nap, then out till 3" }] });
+  respond(db, m, wh.id, { answer: "yes", by: "person" }, url);
+  respond(db, z, wh.id, { answer: "yes", by: "person", note: "Heard about it from the climbing gym!" }, url);
+  c.interests = ["bowling", "house music"];
+  return { beach: beach.id, warehouse: wh.id, login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
 });
 await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
 console.log(JSON.stringify(out));

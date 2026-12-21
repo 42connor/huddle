@@ -8,6 +8,7 @@ import {
 import { discover, eventView, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
 import { addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
+import { requestSummary } from "./requests.js";
 import { canReachOut, cleanArgs, messageBudget, noSecrets, strings } from "./guard.js";
 import { CALL_PLATFORMS } from "./store.js";
 import { cleanRooms, pickWhere, pitch, tally, wherePoll } from "./online.js";
@@ -25,6 +26,10 @@ Invites: each comes with \`advice\` from your person's own rules. If \`advice.ma
 Hosting: when your person wants to throw something, \`event_plan\` it (it picks who to ask from shared interests, who's nearby, and who they haven't seen; it can run a date poll instead of a fixed date, and set a theme, capacity, +1s, questions, chip-in and a bring list). Show them the plan in a sentence or two, and on their OK \`event_invite\`. Friends' agents answer; a no or silence frees the spot for the next person automatically. The page link (\`shareLink\`) lets anyone else RSVP too, unless it's invite-only. Do the bookings with your own tools (calendar, reservations, tickets), always asking before anything that costs money, and record them with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
 
 Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. Everyone going gets reminders with what it is, when in their own time zone, and how to join.
+
+Sharing: plans are private to the people invited by default. When your person is just going somewhere and happy for anyone to come ("heading to Glenelg beach this arvo, see who's around"), use \`tagAlong\`: every friend hears about it once, nobody has to answer. \`visibility: "link"\` with \`approval\` lets anyone with the link ask to come. \`privacy\` sets who sees who's coming, where and the join link; open plans show everything, and for a private plan the plan's \`askPrivacy\` is a question to put to your person.
+
+Requests to join: each one is your person's call. Give them the request card (it says more about the person on bigger events, and flags new faces), and approve or decline with \`by: "person"\`. Don't turn their preferences into rules that let people in or keep them out by school, work, or who they already know; on bigger events some spots are held for new faces.
 
 Open plans: when your person doesn't know where yet ("who wants to grab food tonight?"), \`event_plan\` with \`placeTbd\` and invite. Friends' agents pitch spots or cravings with \`event_pitch\` (use your maps and reviews tools for real places and links), vote and veto; the vote, the host or a named friend settles it. When it's your person's call, the tally's crew (food, favourite spots, rough area) helps you find a place that suits everyone. When they already know the plan, just set the place.
 
@@ -240,21 +245,29 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     theme: z.enum(THEMES).optional().describe("Poster colour"),
     area: z.string().max(80).optional(),
     place: place.optional(),
-    hideAddress: z.boolean().optional().describe("Only show the street address to people who said yes (default true)"),
     budgetPerPerson: z.number().min(0).max(5000).optional(),
     guests: z.number().int().min(1).max(500).optional().describe("How many people your agent should get through invites, not counting hosts. Default 4"),
     capacity: z.number().int().min(1).max(2000).optional().describe("Hard limit on spots, +1s included. Defaults to `guests`"),
     waitlist: z.boolean().optional().describe("When full, later yeses join a waitlist (default true)"),
     approval: z.boolean().optional().describe("People coming through the link need a host's OK"),
     maxPlusOnes: z.number().int().min(0).max(5).optional(),
-    visibility: z.enum(["invite", "link", "friends"]).optional().describe("invite: only invited people. link (default): anyone with the link. friends: also suggested to the hosts' friends"),
-    guestList: z.enum(["all", "guests", "count"]).optional().describe("Who sees guest names"),
+    visibility: z.enum(["invite", "link", "friends"]).optional().describe("invite (default): only people invited. link: anyone with the link (add approval to approve each). friends: the hosts' friends can join too"),
+    tagAlong: z.boolean().optional().describe("Your person is going anyway and lets all their friends know: every friend's agent gets a low-key heads-up when you send it, anyone can come, nobody has to answer. `with` friends still get a proper invite"),
+    privacy: z
+      .object({
+        guests: z.enum(["everyone", "going", "nobody"]).optional().describe("Who sees who's coming (nobody: just the numbers)"),
+        place: z.enum(["everyone", "name", "going"]).optional().describe("Who sees where (name: everyone sees the place, only people going get the address)"),
+        link: z.enum(["everyone", "going"]).optional().describe("Who sees the join link (going: people who said yes or maybe)"),
+      })
+      .optional()
+      .describe("Defaults: open plans show everything to everyone; private plans keep the guest list and link to people going and the address to people going"),
     questions: z.array(z.string().max(140)).max(6).optional().describe("Questions for guests when they RSVP; end with * to require one"),
     chipIn: chipIn.optional().describe("Payment handles guests can chip in with (Huddle never moves money)"),
     playlist: z.string().max(300).optional(),
     link: z.string().max(300).optional(),
     dressCode: z.string().max(80).optional(),
     cohosts: z.array(z.string()).max(5).optional().describe("Friends who co-host"),
+    newFaces: z.number().int().min(0).max(500).nullable().optional().describe("Approval plans: spots held for people who don't know anyone there yet. Default about 1 in 5 from 15 spots; 0 holds none"),
     online: z
       .object({
         platform: z.enum(CALL_PLATFORMS),
@@ -290,11 +303,11 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     },
     (a) =>
       act((db, me) => {
-        const { ev, ranked } = planEvent(db, me, a);
+        const { ev, ranked, askPrivacy } = planEvent(db, me, a);
         if (a.bring?.length) addBring(ev, { user: me }, a.bring);
         const view = eventView(db, me, ev, url);
         const first = ev.shortlist.slice(0, ev.target).map((x) => userById(db, x).name.split(" ")[0]);
-        return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. Send the invites?`);
+        return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`), ...(askPrivacy ? { askPrivacy } : {}) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. Send the invites?`);
       }),
   );
 
@@ -304,8 +317,9 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
   }, ({ eventId, add }) =>
     act((db, me) => {
       canReachOut(me);
-      const { ev, sent } = sendInvites(db, me, eventId, url, add);
-      return ok(eventView(db, me, ev, url), sent.length ? `Invited ${sent.map((i) => userById(db, i.userId!).name.split(" ")[0]).join(", ")}. Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
+      const { ev, sent, told } = sendInvites(db, me, eventId, url, add);
+      const msg = [sent.length ? `Invited ${sent.map((i) => userById(db, i.userId!).name.split(" ")[0]).join(", ")}.` : "", told ? `Let ${told} friend${told === 1 ? "" : "s"} know they can tag along.` : ""].filter(Boolean).join(" ");
+      return ok(eventView(db, me, ev, url), msg ? `${msg} Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
     }),
   );
 
@@ -465,13 +479,24 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
 
   tool(
     "event_guests",
-    "For hosts: the full guest list (status, +1s, answers, notes, contact, paid, checked in), and actions on one guest: approve or decline a request, remove, check in, put on the list ('going', even over capacity) or the waitlist.",
-    { eventId: z.string(), action: z.enum(["list", "approve", "decline", "remove", "checkin", "uncheckin", "going", "waitlist"]).optional(), guestId: z.string().optional() },
+    "For hosts: the full guest list (status, +1s, answers, notes, contact, paid, checked in; requests carry a card on who's asking), and actions on one guest: approve or decline a request, remove, check in, put on the list ('going', even over capacity) or the waitlist. Approving or declining a request is your person's decision, one person at a time.",
+    {
+      eventId: z.string(),
+      action: z.enum(["list", "approve", "decline", "remove", "checkin", "uncheckin", "going", "waitlist"]).optional(),
+      guestId: z.string().optional(),
+      by: z.enum(["person", "agent"]).optional().describe("Who decided: 'person' when your person said so about this guest. Required to approve or decline a request"),
+    },
     (a) =>
       act((db, me) => {
         const ev = hosted(db, me, a.eventId);
-        if (!a.action || a.action === "list") return ok(guestList(db, ev));
+        if (!a.action || a.action === "list") {
+          const s = requestSummary(db, ev);
+          return ok({ guests: guestList(db, ev), requests: s }, s.asking ? s.say : undefined);
+        }
         if (!a.guestId) throw new UserError("Which guest (guestId)?");
+        const g = ev.invites.find((i) => i.id === a.guestId);
+        if ((a.action === "approve" || a.action === "decline") && g?.status === "requested" && a.by !== "person")
+          throw new UserError("Letting someone in is your person's call: show them the request card and ask about this person.");
         const r = guestAction(db, ev, me, a.guestId, a.action, url);
         return ok(r, `${r.name}: ${r.status}${r.checkedIn ? ", checked in" : ""}.`);
       }),

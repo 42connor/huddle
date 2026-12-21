@@ -3,6 +3,7 @@
 // check-in at the door, and approving people who asked to come. Members act as `u:<id>`; guests
 // who came through the link without an account act as `g:<inviteId>`.
 import { fail, id, type Actor, type DB, type EventRec, type Invite, type Poll, type User } from "./store.js";
+import { heldBack, isNewFace, requestCard } from "./requests.js";
 import { DAYS, dayIdx, firstName, iso, norm, queue, userById } from "./social.js";
 import { postBudget } from "./guard.js";
 import { actorOf, capOf, fmt, guestName, guestOf, heads, hostIds, isHost, notifyGuests, promote, type PublicUrl } from "./events.js";
@@ -256,6 +257,9 @@ export function guestAction(db: DB, ev: EventRec, me: User, guestId: string, act
     case "approve": {
       if (g.status !== "requested") fail(`${name} isn't waiting for approval.`);
       const want = g.wants ?? "yes";
+      const held = want === "yes" ? heldBack(db, ev, g) : undefined;
+      if (held) fail(`${held} Let in a new face, put ${name} on the waitlist, or change newFaces with event_update.`);
+      g.newFace = isNewFace(db, ev, g) || undefined;
       g.status = want === "yes" && heads(ev) + 1 + g.plusOnes > capOf(ev) ? (ev.waitlist ? "waitlist" : fail("It's full. Raise the capacity first.")) : want;
       tell(g.status === "waitlist" ? `${firstName(me)} approved you for ${ev.title}, but it's full, so you're on the waitlist.` : `You're in for ${ev.title}! ${firstName(me)} approved you.`, `Approved: ${ev.title}`);
       break;
@@ -298,10 +302,13 @@ export function guestList(db: DB, ev: EventRec) {
     status: g.status,
     plusOnes: g.plusOnes || undefined,
     via: g.source,
-    answers: Object.fromEntries(Object.entries(g.answers).map(([k, v]) => [q.get(k) ?? k, v])),
-    note: g.note,
+    // Guests without an account: their words stay on the page for the host, not in agents' hands.
+    answers: g.userId ? Object.fromEntries(Object.entries(g.answers).map(([k, v]) => [q.get(k) ?? k, v])) : undefined,
+    note: g.userId ? g.note : undefined,
     contact: g.contact,
     paid: !!g.paidAt,
     checkedIn: !!g.checkedInAt,
+    newFace: g.newFace || undefined,
+    ...(g.status === "requested" ? { card: requestCard(db, ev, g) } : {}),
   }));
 }

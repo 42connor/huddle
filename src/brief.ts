@@ -2,7 +2,7 @@
 // Muse (or any agent) calls this when it wakes, folds the lines into its own daily brief or
 // chat, then acks what it delivered.
 import type { DB, User } from "./store.js";
-import { advise, counts, discover, guestOf, hostIds, inviteSay, isHost, myEvents, whenWhere, type PublicUrl } from "./events.js";
+import { advise, counts, discover, headsUp, guestOf, hostIds, inviteSay, isHost, myEvents, whenWhere, type PublicUrl } from "./events.js";
 import { firstName, friendIds, iso, pending, queue, tzOf, userById } from "./social.js";
 
 const HOUR = 3_600_000;
@@ -24,23 +24,8 @@ export function profileGaps(u: User) {
 }
 
 export function briefing(db: DB, me: User, url: PublicUrl) {
-  // Friends' events that are open to friends: one heads-up each.
-  for (const ev of discover(db, me).slice(0, 3)) {
-    const host = userById(db, ev.hostId);
-    const c = counts(ev);
-    queue(db, {
-      userId: me.id,
-      key: `discover:${ev.id}`,
-      kind: "nudge",
-      urgent: false,
-      title: `${host.name} is hosting ${ev.title}`,
-      text: `${whenWhere(ev)}. Open to friends, ${c.left} spot${c.left === 1 ? "" : "s"} left.`,
-      say: `${firstName(host)} is throwing ${ev.title}, ${whenWhere(ev)}, open to friends${c.heads ? ` (${c.heads} going)` : ""}. Want me to get you on the list?`,
-      eventId: ev.id,
-      fromId: host.id,
-      data: { page: url(`/e/${ev.id}`), joinWith: `event_respond(eventId: "${ev.id}", answer: "yes", by: "person")` },
-    });
-  }
+  // Friends' events that are open to friends: one heads-up each (tag-along plans were already sent one).
+  for (const ev of discover(db, me).slice(0, 3)) if (!db.inbox.some((x) => x.userId === me.id && x.key === `discover:${ev.id}`)) headsUp(db, ev, me, url);
 
   const items = pending(db, me).filter((x) => {
     if (x.kind !== "invite") return true;

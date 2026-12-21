@@ -6,7 +6,8 @@
 // booking checklist to do with its own apps, and the agent asks its human first.
 import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Post, type RSVP, type Theme, type User } from "./store.js";
 import { areFriends, DAYS, dayIdx, DEFAULT_TZ, findFriend, firstName, friendship, friendIds, iso, norm, queue, suggest, tzOf, userById } from "./social.js";
-import { safeUrl } from "./guard.js";
+import { LIMITS, safeUrl } from "./guard.js";
+import { cardSay, isNewFace, requestCard, requestSummary } from "./requests.js";
 import { callLabel, callView, makeCall, openWhere, resolveDecider, sweepWhere, syncCallBooking, tally, timeFor, wherePoll, type CallInput, type WhereInput } from "./online.js";
 
 const HOUR = 3_600_000;
@@ -90,7 +91,7 @@ export const hostIds = (ev: EventRec) => [ev.hostId, ...ev.cohosts];
 export const actorOf = (g: Invite) => (g.userId ? `u:${g.userId}` : `g:${g.id}`);
 export const guestName = (db: DB, g: Invite) => (g.userId ? (db.users.find((u) => u.id === g.userId)?.name ?? "Someone") : (g.name ?? "Guest"));
 export const guestOf = (ev: EventRec, uid: string) => ev.invites.find((i) => i.userId === uid);
-export const capOf = (ev: EventRec) => ev.capacity ?? ev.target;
+export const capOf = (ev: EventRec) => ev.capacity ?? (ev.tagAlong ? 500 : ev.target);
 /** Spots taken by yeses, counting +1s. */
 export const heads = (ev: EventRec, except?: Invite) => ev.invites.filter((i) => i.status === "yes" && i !== except).reduce((n, i) => n + 1 + i.plusOnes, 0);
 
@@ -117,7 +118,12 @@ export interface Settings {
   theme?: Theme;
   area?: string;
   place?: { name: string; address?: string; url?: string };
+  /** Old switch: true = address only to people going (placeShown "name"), false = everyone ("all"). */
   hideAddress?: boolean;
+  placeShown?: EventRec["placeShown"];
+  linkShown?: EventRec["linkShown"];
+  /** The agent-facing version: who sees the guest list, the place and the join link. */
+  privacy?: Privacy;
   budgetPerPerson?: number;
   guests?: number;
   capacity?: number | null;
@@ -134,7 +140,29 @@ export interface Settings {
   cohosts?: string[];
   /** Online or hybrid: the call or stream. null takes it off. */
   online?: CallInput | null;
+  /** "I'm going anyway, tag along": all the host's friends hear about it, no RSVP pressure. Opens it to friends. */
+  tagAlong?: boolean;
+  /** Spots held for new faces on approval plans; null goes back to the default. */
+  newFaces?: number | null;
 }
+
+export interface Privacy {
+  guests?: "everyone" | "going" | "nobody";
+  place?: "everyone" | "name" | "going";
+  link?: "everyone" | "going";
+}
+const GUESTS = { everyone: "all", going: "guests", nobody: "count" } as const;
+const PLACE = { everyone: "all", name: "name", going: "going" } as const;
+const LINK = { everyone: "all", going: "going" } as const;
+/** The event's privacy in the words agents use. */
+export const privacyOf = (ev: EventRec): Required<Privacy> => ({
+  guests: ev.guestList === "all" ? "everyone" : ev.guestList === "guests" ? "going" : "nobody",
+  place: ev.placeShown === "all" ? "everyone" : ev.placeShown,
+  link: ev.linkShown === "all" ? "everyone" : "going",
+});
+/** Open plans (tag-along, friends, anyone with the link) show everything; private ones keep it to people going. */
+const andList = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1).join(", ")} and ${xs.at(-1)}`);
+const isOpen = (ev: EventRec) => !!ev.tagAlong || ev.visibility !== "invite";
 
 const ANY_LINK = ["place", "tickets", "music", "call", "social"] as const;
 const handle = (s?: string) => s?.trim().replace(/^[@$]/, "").replace(/[^\w.-]/g, "").slice(0, 40) || undefined;
@@ -147,7 +175,9 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.theme) ev.theme = THEMES.includes(p.theme) ? p.theme : fail(`Themes: ${THEMES.join(", ")}.`);
   if (p.area !== undefined) ev.area = p.area.trim().slice(0, 80) || undefined;
   if (p.place) ev.place = p.place.name.trim() ? { name: p.place.name.trim().slice(0, 80), address: p.place.address?.trim().slice(0, 160) || undefined, url: safeUrl(p.place.url, ["place"], "place link") } : undefined;
-  if (p.hideAddress !== undefined) ev.hideAddress = p.hideAddress;
+  if (p.hideAddress !== undefined) ev.placeShown = p.hideAddress ? "name" : "all";
+  if (p.placeShown) ev.placeShown = p.placeShown;
+  if (p.linkShown) ev.linkShown = p.linkShown;
   if (p.budgetPerPerson !== undefined) ev.budgetPerPerson = p.budgetPerPerson || undefined;
   if (p.guests !== undefined) ev.target = Math.min(Math.max(Math.round(p.guests), 1), 500);
   if (p.capacity !== undefined) ev.capacity = p.capacity === null ? undefined : Math.min(Math.max(Math.round(p.capacity), 1), 2000);
@@ -155,7 +185,14 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.approval !== undefined) ev.approval = p.approval;
   if (p.maxPlusOnes !== undefined) ev.maxPlusOnes = Math.min(Math.max(Math.round(p.maxPlusOnes), 0), 5);
   if (p.visibility) ev.visibility = p.visibility;
+  if (p.tagAlong !== undefined) ev.tagAlong = p.tagAlong || undefined;
+  if (p.newFaces !== undefined) ev.newFaces = p.newFaces === null ? undefined : Math.min(Math.max(Math.round(p.newFaces), 0), 500);
+  // Friends can only tag along on a plan that's open to them.
+  if (ev.tagAlong && ev.visibility === "invite") ev.visibility = "friends";
   if (p.guestList) ev.guestList = p.guestList;
+  if (p.privacy?.guests) ev.guestList = GUESTS[p.privacy.guests];
+  if (p.privacy?.place) ev.placeShown = PLACE[p.privacy.place];
+  if (p.privacy?.link) ev.linkShown = LINK[p.privacy.link];
   if (p.questions) {
     const keep = new Map(ev.questions.map((q) => [norm(q.q), q]));
     ev.questions = p.questions
@@ -213,15 +250,18 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
   if (+start < Date.now() || options.some((o) => +o < Date.now())) fail("That time is in the past.");
   const idea = p.idea || src?.idea || p.title || "";
   const tags = inferTags(db, `${idea} ${p.title ?? ""}`, p.tags ?? src?.tags);
-  const target = Math.min(Math.max(Math.round(p.guests ?? src?.target ?? 4), 1), 500);
+  const tagAlong = p.tagAlong ?? src?.tagAlong ?? false;
   const again = src ? src.invites.filter((i) => i.status === "yes" && i.userId && areFriends(db, me.id, i.userId)).map((i) => i.userId!) : [];
   const decider = p.placeTbd ? resolveDecider(db, me, p.placeTbd.decide) : undefined;
   const must = [...new Set([...(p.with ?? []).map((w) => findFriend(db, me, w).id), ...again, ...(decider && decider !== "vote" && decider !== "host" ? [decider] : [])])];
+  // Tag-along: only the friends named get a proper invite; everyone else gets a heads-up instead.
+  const target = tagAlong ? Math.max(must.length, 1) : Math.min(Math.max(Math.round(p.guests ?? src?.target ?? 4), 1), 500);
   const tz = tzOf(me);
-  const ranked = suggest(db, me, { tags, day: dayIdx(start, tz), budget: p.budgetPerPerson, exclude: must }).filter((s) => s.score > -5);
+  const ranked = tagAlong ? [] : suggest(db, me, { tags, day: dayIdx(start, tz), budget: p.budgetPerPerson, exclude: must }).filter((s) => s.score > -5);
   const shortlist = [...must, ...ranked.map((s) => s.id)].slice(0, Math.max(target * 3, target + 4, must.length));
   const lead = +start - Date.now();
-  const rsvpBy = p.rsvpBy ? readDate(p.rsvpBy) : new Date(+start - Math.min(24 * HOUR, lead / 2));
+  // Tag-along: people can decide right up to the start.
+  const rsvpBy = p.rsvpBy ? readDate(p.rsvpBy) : tagAlong ? start : new Date(+start - Math.min(24 * HOUR, lead / 2));
   const k = kindOf(`${idea} ${p.title ?? ""}`);
   const ev: EventRec = {
     id: id("ev"),
@@ -240,7 +280,8 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     area: src?.area,
     place: p.placeTbd ? undefined : src?.place,
     call: src?.call ? { ...src.call, url: src.call.source === "huddle" ? undefined : src.call.url } : undefined,
-    hideAddress: src?.hideAddress ?? true,
+    placeShown: src?.placeShown ?? "name",
+    linkShown: src?.linkShown ?? "going",
     budgetPerPerson: src?.budgetPerPerson,
     target,
     capacity: src?.capacity,
@@ -270,6 +311,17 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
   };
   if (src?.call?.source === "huddle") ev.call = makeCall(me, { platform: src.call.platform, how: src.call.how });
   applySettings(db, me, ev, { ...p, title: undefined });
+  // Privacy defaults follow how open the plan is, unless the host (or the plan copied) said otherwise.
+  const said = { guests: !!(p.privacy?.guests || p.guestList), place: !!(p.privacy?.place || p.placeShown || p.hideAddress !== undefined), link: !!(p.privacy?.link || p.linkShown) };
+  if (!src) {
+    const open = isOpen(ev);
+    if (!said.guests) ev.guestList = open ? "all" : "guests";
+    if (!said.place) ev.placeShown = open ? "all" : "name";
+    if (!said.link) ev.linkShown = open ? "all" : "going";
+  }
+  const askPrivacy = !src && !isOpen(ev) && !(said.guests && said.place && (said.link || !ev.call))
+    ? `It's private. Should ${andList([!said.guests && "who's coming", !said.place && "where it is", !said.link && ev.call && "the join link"].filter((x): x is string => !!x))} show to everyone invited, or only to people who say yes? (For now: only people going see the guest list${ev.call ? " and link" : ""}, and invitees see the place but not the address.)`
+    : undefined;
   ev.bookings = ev.call && !ev.place && !ev.area && !p.placeTbd ? [] : bookingsFor(k.kind, target, ev);
   syncCallBooking(ev);
   if (p.placeTbd) openWhere(db, ev, me, p.placeTbd);
@@ -285,7 +337,11 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
       at: iso(),
     });
   const first = shortlist.slice(0, target).map((x) => firstName(userById(db, x)));
-  ev.steps = [
+  ev.steps = ev.tagAlong ? [
+    `When you send it (event_invite), all ${friendIds(db, me.id).length} of your friends get a heads-up; nobody has to answer. Whoever's in shows up on the page and you hear about it.`,
+    ...(must.length ? [`${first.join(", ")} also get${must.length === 1 ? "s" : ""} a proper invite.`] : []),
+    ...(ev.call && !ev.call.url ? [`Make the ${callLabel(ev.call)} link with your own tools and save it with event_update online.url.`] : []),
+  ] : [
     `Invite ${target} ${target === 1 ? "person" : "people"} first: ${first.join(", ") || "(add friends first, or share the page link)"}.`,
     shortlist.length > target ? `If someone says no or doesn't answer, the next on the list gets asked: ${shortlist.slice(target, target + 4).map((x) => firstName(userById(db, x))).join(", ")}.` : "There's no one left on the list to backfill with; share the page link for more.",
     ev.dateTbd ? "Guests vote on the date; pick one with event_poll once the votes are in." : `RSVPs close ${fmt(ev.rsvpBy, ev.tz)}.`,
@@ -294,7 +350,7 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     "Do the 'now' bookings, then the rest once the headcount is in. Ask before anything that costs money.",
   ];
   db.events.push(ev);
-  return { ev, kind: k.kind, ranked: ranked.slice(0, shortlist.length) };
+  return { ev, kind: k.kind, ranked: ranked.slice(0, shortlist.length), askPrivacy };
 }
 
 // ---------- invites ----------
@@ -323,8 +379,8 @@ export function advise(db: DB, ev: EventRec, u: User) {
 export const fmt = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz });
 export const fmtTime = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
 /** "Fri, Dec 26, 6:00 PM at Kaze Sushi", "… on Discord", "… where TBD": in the reader's own time zone. */
-export const whenWhere = (ev: EventRec, u?: User) =>
-  `${ev.dateTbd ? "date TBD" : timeFor(ev, ev.startsAt, u)}${ev.placeTbd ? ", place TBD" : ev.place ? ` at ${ev.place.name}` : ev.area ? ` in ${ev.area}` : ""}${ev.call ? `${ev.place || ev.area ? " and" : ""} on ${callLabel(ev.call)}` : ""}`;
+export const whenWhere = (ev: EventRec, u?: User, hidePlace = u ? !seesPlace(ev, u) : false) =>
+  `${ev.dateTbd ? "date TBD" : timeFor(ev, ev.startsAt, u)}${ev.placeTbd ? ", place TBD" : ev.place && !hidePlace ? ` at ${ev.place.name}` : ev.area ? ` in ${ev.area}` : ev.place ? ", place shared once you're in" : ""}${ev.call ? `${ev.place || ev.area ? " and" : ""} on ${callLabel(ev.call)}` : ""}`;
 
 function newGuest(ev: EventRec, p: Partial<Invite> & Pick<Invite, "source">): Invite {
   const g: Invite = { id: id("iv"), status: "pending", wave: 0, token: secret(12), plusOnes: 0, answers: {}, invitedAt: iso(), ...p };
@@ -380,6 +436,11 @@ const waveTimeout = (ev: EventRec, inv: Invite) => Math.min(Math.max((+new Date(
 /** Ask more people until yes + maybe + pending covers the headcount, or the list runs out. */
 function refill(db: DB, ev: EventRec, url: PublicUrl) {
   if (ev.status !== "inviting") return [];
+  // Tag-along: the named friends get invites; nobody else gets chased, and nobody needs replacing.
+  if (ev.tagAlong) {
+    const asked = new Set(ev.invites.map((i) => i.userId));
+    return ev.shortlist.filter((x) => !asked.has(x) && areFriends(db, ev.hostId, x)).map((uid) => inviteOne(db, ev, uid, 1, "host", url));
+  }
   const c = counts(ev);
   const open = Math.min(ev.target, capOf(ev)) - (c.heads + c.maybe + c.pending);
   const asked = new Set(ev.invites.map((i) => i.userId));
@@ -401,9 +462,49 @@ function refill(db: DB, ev: EventRec, url: PublicUrl) {
   return sent;
 }
 
+/** The heads-up a friend's agent gets about a plan open to friends. One per plan (same key as discover). */
+export function headsUp(db: DB, ev: EventRec, u: User, url: PublicUrl) {
+  const host = userById(db, ev.hostId);
+  const c = counts(ev);
+  const going = ev.invites.filter((i) => i.status === "yes" && i.userId && i.userId !== u.id).map((i) => firstName(userById(db, i.userId!)));
+  const who = going.length ? ` ${going.slice(0, 3).join(", ")}${going.length > 3 ? ` and ${going.length - 3} more` : ""} ${going.length === 1 ? "is" : "are"} going.` : "";
+  return queue(db, {
+    userId: u.id,
+    key: `discover:${ev.id}`,
+    kind: "nudge",
+    urgent: false,
+    title: ev.tagAlong ? `${host.name}: ${ev.title}` : `${host.name} is hosting ${ev.title}`,
+    text: ev.tagAlong ? `${whenWhere(ev, u)}. Open to friends, come along if you're around.${who}` : `${whenWhere(ev, u)}. Open to friends, ${c.left} spot${c.left === 1 ? "" : "s"} left.`,
+    say: ev.tagAlong
+      ? `${firstName(host)}'s ${ev.place && seesPlace(ev, u) && norm(ev.place.name) === norm(ev.title) ? `heading to ${ev.place.name}, ${ev.dateTbd ? "date TBD" : timeFor(ev, ev.startsAt, u)}` : `doing ${ev.title}, ${whenWhere(ev, u)}`}. No pressure, come along if you're around.${who}`
+      : `${firstName(host)} is throwing ${ev.title}, ${whenWhere(ev, u)}, open to friends${c.heads ? ` (${c.heads} going)` : ""}. Want me to get you on the list?`,
+    eventId: ev.id,
+    fromId: host.id,
+    data: { page: url(`/e/${ev.id}`), joinWith: `event_respond(eventId: "${ev.id}", answer: "yes", by: "person")` },
+  });
+}
+
+/** Tag-along: tell every friend once. Limited per day, so a host can't flood their friends. */
+function broadcast(db: DB, ev: EventRec, url: PublicUrl) {
+  if (!ev.tagAlong || ev.broadcastAt || ev.status !== "inviting") return 0;
+  const skip = new Set<string | undefined>([...hostIds(ev), ...ev.invites.map((i) => i.userId)]);
+  const to = friendIds(db, ev.hostId).filter((f) => !skip.has(f));
+  ev.broadcastAt = iso();
+  for (const f of to) headsUp(db, ev, userById(db, f), url);
+  return to.length;
+}
+
+function broadcastRoom(db: DB, me: User, ev: EventRec) {
+  if (!ev.tagAlong || ev.broadcastAt) return;
+  const since = Date.now() - 24 * HOUR;
+  const today = db.events.filter((e) => e.hostId === me.id && e.broadcastAt && +new Date(e.broadcastAt) > since).length;
+  if (today >= LIMITS.broadcastsPerDay) fail(`You've told all your friends about ${today} plans today, the most for one day. Invite people directly for this one, or tell them tomorrow.`);
+}
+
 export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, add: string[] = []) {
   const ev = hosted(db, me, eventId);
   if (ev.status === "cancelled" || ev.status === "done") fail(`${ev.title} is ${ev.status}.`);
+  broadcastRoom(db, me, ev);
   if (ev.status === "draft" || ev.status === "locked") ev.status = "inviting";
   const direct: Invite[] = [];
   for (const w of add) {
@@ -412,10 +513,11 @@ export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, a
     ev.shortlist = [f.id, ...ev.shortlist.filter((x) => x !== f.id)];
     if (!guestOf(ev, f.id)) direct.push(inviteOne(db, ev, f.id, 1, "host", url));
   }
-  if (!ev.shortlist.length && !add.length) fail("There's no one to invite yet. Connect with friends first (share your QR), or share the page link.");
+  if (!ev.shortlist.length && !add.length && !(ev.tagAlong && friendIds(db, me.id).length)) fail("There's no one to invite yet. Connect with friends first (share your QR), or share the page link.");
   const sent = [...direct, ...refill(db, ev, url)];
+  const told = broadcast(db, ev, url);
   ev.updatedAt = iso();
-  return { ev, sent };
+  return { ev, sent, told };
 }
 
 // ---------- RSVPs ----------
@@ -500,13 +602,16 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
   for (const x of db.inbox) if (g.userId && x.userId === g.userId && x.key === `invite:${ev.id}` && !x.ackAt) x.ackAt = iso();
 
   const needsOk = ev.approval && g.source === "link" && p.answer !== "no" && before !== "yes" && before !== "maybe";
-  if (needsOk) (g.status = "requested"), (g.wants = p.answer as "yes" | "maybe");
+  if (needsOk) (g.status = "requested"), (g.wants = p.answer as "yes" | "maybe"), (g.newFace = isNewFace(db, ev, g) || undefined);
   else if (p.answer === "yes" && before !== "yes" && heads(ev, g) + 1 + plusOnes > capOf(ev)) {
     if (!ev.waitlist) fail(`${ev.title} is full (${capOf(ev)} spots).`);
     g.status = "waitlist";
   } else g.status = p.answer;
   ev.updatedAt = iso();
   activity(db, ev, g);
+  // Unread heads-ups about an open plan keep up with who's going.
+  if (ev.visibility === "friends" && g.status === "yes")
+    for (const x of db.inbox.filter((i) => i.key === `discover:${ev.id}` && !i.ackAt && i.userId !== g.userId)) headsUp(db, ev, userById(db, x.userId), url);
 
   const name = guestName(db, g);
   const c = counts(ev);
@@ -521,7 +626,7 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
       text: `${g.note ? `"${g.note}" ` : ""}${c.heads} of ${c.cap} spots taken${c.pending ? `, ${c.pending} waiting` : ""}${c.requested ? `, ${c.requested} to approve` : ""}.${p.by === "agent" ? " (answered by their agent)" : ""}`,
       say:
         g.status === "requested"
-          ? `${name} wants to come to ${ev.title}${g.plusOnes ? ` (+${g.plusOnes})` : ""}. Approve?`
+          ? cardSay(db, ev, g)
           : g.status === "yes"
             ? `${firstName({ name })}'s in for ${ev.title}${g.plusOnes ? `, bringing ${g.plusOnes === 1 ? "a +1" : `${g.plusOnes} people`}` : ""}! That's ${c.heads} of ${c.cap}.`
             : g.status === "waitlist"
@@ -532,7 +637,7 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
       eventId: ev.id,
       fromId: g.userId,
       fromAgent: !!g.note || !g.userId,
-      data: g.status === "requested" ? { guestId: g.id, approveWith: `event_guests(eventId: "${ev.id}", action: "approve", guestId: "${g.id}")`, answers: g.answers } : undefined,
+      data: g.status === "requested" ? { card: requestCard(db, ev, g), decideWith: `event_guests(eventId: "${ev.id}", action: "approve" or "decline", guestId: "${g.id}", by: "person")`, ...requestSummary(db, ev) } : undefined,
     });
 
   if (before === "yes" && g.status !== "yes") promote(db, ev, url);
@@ -579,10 +684,22 @@ function lock(db: DB, ev: EventRec, why: "full" | "closed") {
   }
 }
 
-/** Where to show up: the address only for hosts and people who said yes when the host hides it. */
-export function placeFor(ev: EventRec, canSeeAddress: boolean): { name: string; address?: string; url?: string; hidden?: string } | undefined {
+/** Hosts and people going always see where; everyone else per the host's privacy setting. */
+export function seesPlace(ev: EventRec, u: User | undefined, part: "name" | "address" = "name") {
+  if (ev.placeShown === "all") return true;
+  if (part === "name" && ev.placeShown === "name") return true;
+  if (!u) return false;
+  return isHost(ev, u.id) || ev.invites.some((i) => i.userId === u.id && i.status === "yes");
+}
+/** Who sees the join link: hosts and people who said yes or maybe, or everyone if the host says so. */
+export const seesLink = (ev: EventRec, going: boolean) => ev.linkShown === "all" || going;
+
+/** Where to show up, as much of it as this viewer may see. `going` = host or said yes. */
+export function placeFor(ev: EventRec, going: boolean): { name: string; address?: string; url?: string; hidden?: string } | undefined {
   if (!ev.place) return ev.area ? { name: ev.area } : undefined;
-  return canSeeAddress || !ev.hideAddress ? ev.place : { name: ev.place.name, hidden: ev.place.address ? "Address shown once you're going" : undefined };
+  if (going || ev.placeShown === "all") return ev.place;
+  if (ev.placeShown === "name") return { name: ev.place.name, hidden: ev.place.address ? "Address shown once you're going" : undefined };
+  return { name: ev.area ?? "Place to be announced", hidden: "Where it is shows once you're going" };
 }
 
 /** Lazy clock: runs on every request instead of a cron. Expires slow invites (and backfills), closes RSVPs, sends reminders, and marks events done. */
@@ -621,6 +738,7 @@ export function sweep(db: DB, url: PublicUrl) {
         const tz = u.tz ?? ev.tz;
         const mine = ev.bring.filter((b) => b.by === `u:${uid}`).map((b) => b.what);
         const when = key === "15m" ? "starts in 15 minutes" : key === "2h" ? `starts at ${fmtTime(ev.startsAt, tz)}${tz !== ev.tz ? " your time" : ""}` : `is tomorrow, ${timeFor(ev, ev.startsAt, u)}`;
+        const addr = seesPlace(ev, u, "address") ? ev.place?.address : undefined;
         const fixMe = isHost(ev, uid) && call && !call.url ? ` The ${callLabel(call)} link still isn't set; want me to make it now?` : "";
         queue(db, {
           userId: uid,
@@ -628,8 +746,8 @@ export function sweep(db: DB, url: PublicUrl) {
           kind: "reminder",
           urgent: key !== "24h",
           title: `${key === "24h" ? "Tomorrow" : key === "2h" ? "Soon" : "Starting"}: ${ev.title}`,
-          text: `${whenWhere(ev, u)}${ev.place?.address ? `, ${ev.place.address}` : ""}. ${n} going.${join}`,
-          say: `${key === "24h" ? "Reminder" : "Heads up"}: ${ev.title} ${when}${ev.place ? ` at ${ev.place.name}` : ""}${ev.place?.address ? ` (${ev.place.address})` : ""}. ${n} going.${join}${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}${fixMe}`,
+          text: `${whenWhere(ev, u)}${addr ? `, ${addr}` : ""}. ${n} going.${join}`,
+          say: `${key === "24h" ? "Reminder" : "Heads up"}: ${ev.title} ${when}${ev.place && seesPlace(ev, u) ? ` at ${ev.place.name}` : ""}${addr ? ` (${addr})` : ""}. ${n} going.${join}${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}${fixMe}`,
           eventId: ev.id,
           data: { page: url(g ? `/i/${g.token}` : `/e/${ev.id}`), ...(call?.url ? { join: call.url } : {}) },
         });
@@ -697,7 +815,7 @@ export function notifyGuests(db: DB, ev: EventRec, me: User, key: string, p: { t
 
 export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, url: PublicUrl) {
   const ev = hosted(db, me, eventId);
-  const before = whenWhere(ev);
+  const before = whenWhere(ev, undefined, ev.placeShown === "going");
   const hadLink = !!ev.call?.url;
   applySettings(db, me, ev, p);
   if (p.place) (ev.placeTbd = undefined), ev.polls.filter((x) => x.kind === "where" && !x.closed).forEach((x) => (x.closed = true));
@@ -717,6 +835,8 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
     const t = tally(db, ev, poll);
     notifyGuests(db, ev, me, `where:${poll.id}`, { title: `${ev.title}: where should we go?`, text: `${firstName(me)} wants everyone's take on where to go. ${t.decides}.`, say: `${firstName(me)} wants to figure out where to go for ${ev.title} together${poll.options.length ? `: ${poll.options.map((o) => o.label).join(", ")} so far` : ""}. What are you feeling?`, who: ["yes", "maybe", "pending"] });
   }
+  // Switched to tag-along on a plan that's already out: tell the friends now.
+  if (p.tagAlong && ev.status === "inviting") broadcastRoom(db, me, ev), broadcast(db, ev, url);
   if (ev.call?.url && !hadLink && ev.status !== "draft")
     notifyGuests(db, ev, me, "call", { title: `${ev.title}: join link`, text: `${callLabel(ev.call)}: ${ev.call.url}`, say: `The ${callLabel(ev.call)} link for ${ev.title} is in: ${ev.call.url}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ["yes", "maybe"] });
   const note = p.note?.trim().slice(0, 280);
@@ -725,7 +845,7 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
     notifyGuests(db, ev, me, "cancel", { urgent: true, title: `${ev.title} is cancelled`, text: `${me.name} called off ${ev.title} (${before}).${note ? ` "${note}"` : ""}`, say: `Heads up: ${firstName(me)} cancelled ${ev.title}.${note ? ` They said: "${note}"` : ""}`, fromAgent: !!note });
     ev.posts.push({ id: id("po"), by: `u:${me.id}`, name: me.name, kind: "update", text: `Cancelled.${note ? ` ${note}` : ""}`, at: iso(), replies: [], reactions: {} });
   } else {
-    const after = whenWhere(ev);
+    const after = whenWhere(ev, undefined, ev.placeShown === "going");
     if (after !== before || note) {
       notifyGuests(db, ev, me, "update", { urgent: +new Date(ev.startsAt) - Date.now() < 12 * HOUR, title: `${ev.title} changed`, say: `${firstName(me)} changed ${ev.title}:${after !== before ? ` it's now ${after}.` : ""}${note ? ` "${note}"` : ""}`, text: `${after !== before ? `Now ${after} (was ${before}).` : ""}${note ? ` "${note}"` : ""}`.trim(), fromAgent: !!note });
       ev.posts.push({ id: id("po"), by: `u:${me.id}`, name: me.name, kind: "update", text: `${after !== before ? `Now ${after}.` : ""}${note ? ` ${note}` : ""}`.trim(), at: iso(), replies: [], reactions: {} });
@@ -764,7 +884,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     startsAt: ev.startsAt,
     endsAt: ev.endsAt,
     place: ev.placeTbd ? undefined : placeFor(ev, amHost || mine?.status === "yes"),
-    online: callView(ev, amHost || mine?.status === "yes" || mine?.status === "maybe"),
+    online: callView(ev, seesLink(ev, amHost || mine?.status === "yes" || mine?.status === "maybe")),
     where: ev.polls.filter((p) => p.kind === "where").slice(-1).map((p) => tally(db, ev, p, me))[0],
     description: ev.description,
     dressCode: ev.dressCode,
@@ -773,7 +893,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     headcount: `${c.heads} of ${c.cap} spots taken${c.maybe ? `, ${c.maybe} maybe` : ""}${c.pending ? `, ${c.pending} waiting` : ""}${c.waitlist ? `, ${c.waitlist} on the waitlist` : ""}`,
     going: seeNames ? [...hostIds(ev).map((h) => userById(db, h).name), ...names("yes")] : undefined,
     maybe: seeNames ? names("maybe") : undefined,
-    settings: { visibility: ev.visibility, guestList: ev.guestList, capacity: c.cap, waitlist: ev.waitlist, approval: ev.approval, maxPlusOnes: ev.maxPlusOnes, theme: ev.theme },
+    settings: { visibility: ev.visibility, tagAlong: !!ev.tagAlong, toldFriendsAt: ev.broadcastAt, privacy: privacyOf(ev), capacity: c.cap, waitlist: ev.waitlist, approval: ev.approval, maxPlusOnes: ev.maxPlusOnes, theme: ev.theme },
     questions: ev.questions,
     chipIn: ev.chipIn,
     links: ev.links,

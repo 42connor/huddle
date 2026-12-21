@@ -29,6 +29,8 @@ export const LIMITS = {
   messagesPerHour: 60,
   /** Posts, replies and pitches one person can make on one event in an hour. */
   postsPerEventHour: 30,
+  /** Tag-along plans a person can tell all their friends about in a day. */
+  broadcastsPerDay: 3,
   /** Huddle's own host, so its links are allowed. */
   selfHost: "",
 };

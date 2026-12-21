@@ -124,6 +124,8 @@ export interface Invite {
   note?: string;
   /** What a "requested" guest asked for, applied when the host approves. */
   wants?: "yes" | "maybe";
+  /** Didn't know anyone there when they asked or were let in: counts toward the spots held for new faces. */
+  newFace?: boolean;
   checkedInAt?: string;
   paidAt?: string;
 }
@@ -259,10 +261,18 @@ export interface EventRec {
   place?: { name: string; address?: string; url?: string };
   /** Set while people are still pitching where to go. */
   placeTbd?: boolean;
+  /** "I'm going anyway, tag along": every friend of the host hears about it; nobody has to answer. */
+  tagAlong?: boolean;
+  /** Spots held for people who don't know anyone there yet (approval plans). Unset: about 1 in 5 once it's 15+ spots. */
+  newFaces?: number;
+  /** When the friends were told (tag-along plans). */
+  broadcastAt?: string;
   /** Online or hybrid: the call or stream. */
   call?: Call;
-  /** Hide the street address from anyone who hasn't said yes. */
-  hideAddress: boolean;
+  /** Where it is: everyone sees the place and address (all), everyone sees the place but only people going get the address (name), or only people going see where (going). */
+  placeShown: "all" | "name" | "going";
+  /** The call's join link: everyone who can open the page (all), or only people who said yes or maybe (going). */
+  linkShown: "all" | "going";
   budgetPerPerson?: number;
   /** How many people the host's agent tries to get through invite waves, not counting hosts. */
   target: number;
@@ -363,7 +373,10 @@ export function upgrade(db: DB): DB {
     e.cohosts ??= [];
     e.tz ??= "America/Los_Angeles";
     e.theme ??= "tomato";
-    e.hideAddress ??= true;
+    const old = e as EventRec & { hideAddress?: boolean };
+    e.placeShown ??= old.hideAddress === false ? "all" : "name";
+    e.linkShown ??= "going";
+    delete old.hideAddress;
     e.waitlist ??= true;
     e.approval ??= false;
     e.maxPlusOnes ??= 0;

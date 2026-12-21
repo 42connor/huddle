@@ -4,7 +4,8 @@
 import { THEMES, type DB, type EventRec, type Invite, type User } from "./store.js";
 import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
-import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, placeFor, type PublicUrl } from "./events.js";
+import { requestCard, requestSummary } from "./requests.js";
+import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
@@ -447,6 +448,31 @@ export interface EventPageData {
 
 const statusLabel: Record<string, string> = { yes: "You're going", maybe: "You're a maybe", no: "You can't make it", pending: "You're invited", waitlist: "You're on the waitlist", requested: "Waiting for the host's OK", expired: "Your invite ran out", declined: "The host couldn't fit you in" };
 
+/** A join request as the host sees it: more about the person as the event gets bigger; new faces flagged, never ranked down. */
+function requestHtml(c: ReturnType<typeof requestCard>, act: (gid: string, a: string, label: string, alt?: boolean) => string) {
+  const bits = [
+    c.knows ? `Knows ${c.knows.join(", ")}` : "",
+    "job" in c && c.job ? c.job : "",
+    "area" in c && c.area ? c.area : "",
+    "interests" in c && c.interests?.length ? `Into ${c.interests.join(", ")}` : "",
+    "inCommon" in c && c.inCommon ? `You both like ${c.inCommon.join(", ")}` : "",
+  ].filter(Boolean);
+  const prompts = "prompts" in c && c.prompts?.length ? c.prompts.map((p) => `<span style="display:block"><b style="font-weight:600">${esc(p.q)}</b> ${esc(p.a)}</span>`).join("") : "";
+  return `<div style="padding:12px 0;border-top:1.5px solid var(--line)"><b>${c.profile ? `<a href="/${esc(c.profile)}">${esc(c.name)}</a>` : esc(c.name)}</b>${c.plusOnes ? ` +${c.plusOnes}` : ""}${c.newFace ? ` <span class="pill" style="font-size:12px;padding:2px 8px">New face</span>` : ""}
+${c.bio ? `<p class="small" style="margin:4px 0">${esc(c.bio)}</p>` : ""}${bits.length ? `<p class="muted small" style="margin:4px 0">${bits.map(esc).join(" · ")}</p>` : ""}${prompts ? `<p class="small" style="margin:4px 0">${prompts}</p>` : ""}
+${c.answers ? `<p class="muted small" style="margin:4px 0">${Object.entries(c.answers).map(([k, v]) => `${esc(k)}: ${esc(v)}`).join("<br>")}</p>` : ""}${c.note ? `<p class="small" style="margin:4px 0">"${esc(c.note)}"</p>` : ""}
+<p class="row" style="margin-top:6px">${act(c.guestId, "approve", "Let them in", false)}${act(c.guestId, "decline", "Not this time")}</p></div>`;
+}
+
+/** How a plan is shared, as one choice on the host form. Private plans keep details to people going unless the host opens them. */
+const SHARING = [
+  ["invite", "Private: only people I invite"],
+  ["ask", "Anyone with the link can ask; I approve each one"],
+  ["tagalong", "All my friends: I'm going, tag along if you're around"],
+  ["friends", "People I invite, and my friends can join"],
+  ["link", "Open: anyone with the link"],
+] as const;
+export const sharingOf = (ev?: Partial<EventRec>) => (ev?.tagAlong ? "tagalong" : ev?.visibility === "link" && ev.approval ? "ask" : (ev?.visibility ?? "invite"));
 /** "PST", "GMT+9": so friends in other zones know whose clock it is. */
 const tzShort = (ev: EventRec) => (ev.dateTbd ? "" : (new Intl.DateTimeFormat("en-US", { timeZone: ev.tz, timeZoneName: "short" }).formatToParts(new Date(ev.startsAt)).find((p) => p.type === "timeZoneName")?.value ?? ""));
 function timeRange(ev: EventRec) {
@@ -478,7 +504,7 @@ export function eventPage(d: EventPageData) {
   const open = ev.status !== "cancelled" && ev.status !== "done";
   const seeNames = amHost || ev.guestList === "all" || (ev.guestList === "guests" && !!g && ["yes", "maybe"].includes(g.status));
   const mapQ = place && (place.address ?? (place.hidden ? undefined : place.name));
-  const online = callView(ev, amHost || going || g?.status === "maybe");
+  const online = callView(ev, seesLink(ev, amHost || going || g?.status === "maybe"));
   const self = `/e/${ev.id}`;
 
   const poster = `${ev.posterId ? `<img src="/b/${esc(ev.posterId)}" alt="">` : `<span class="emo">${esc(ev.emoji ?? "✨")}</span>`}<a class="mark" href="/">huddle</a>`;
@@ -586,7 +612,7 @@ ${inIt ? `<form method="post" action="${self}/photos" enctype="multipart/form-da
     hostSec = `<section class="sec" id="host"><h2>Host tools</h2><div class="host">
 <h3>Share</h3><p class="row" style="margin-top:8px;flex-wrap:nowrap"><input readonly value="${esc(share)}" style="flex:1;min-width:0"><button class="btn sm" data-copy="${esc(share)}">Copy</button></p>
 <p class="row" style="margin-top:6px"><a class="btn sm alt" href="${self}/edit">Edit</a><a class="btn sm alt" href="/new?copy=${esc(ev.id)}">Run it back</a><a class="btn sm alt" href="${self}/door">Check-in</a></p>
-${requests.length ? `<h3 style="margin-top:22px">Asking to come</h3>${requests.map((r) => `<div style="padding:10px 0;border-top:1.5px solid var(--line)"><b>${esc(guestName(db, r))}</b>${r.plusOnes ? ` +${r.plusOnes}` : ""}${Object.entries(r.answers).length ? `<p class="muted small" style="margin:4px 0">${Object.entries(r.answers).map(([k, v]) => `${esc(ev.questions.find((q) => q.id === k)?.q ?? k)}: ${esc(v)}`).join("<br>")}</p>` : ""}<p class="row" style="margin-top:6px">${act(r.id, "approve", "Approve", false)}${act(r.id, "decline", "Decline")}</p></div>`).join("")}` : ""}
+${requests.length ? `<h3 style="margin-top:22px">Asking to come</h3><p class="muted small" style="margin:4px 0 0">${esc(requestSummary(db, ev).say)}</p>${requests.map((r) => requestHtml(requestCard(db, ev, r, false), act)).join("")}` : ""}
 ${open ? `<h3 style="margin-top:22px">Send an update</h3><form method="post" action="${self}/blast"><textarea name="text" maxlength="500" required placeholder="Running 15 late, start without me" style="min-height:70px"></textarea><p class="row" style="margin-top:8px"><select name="audience" style="width:auto"><option value="going">To everyone going</option><option value="all">To everyone invited</option><option value="maybe">To maybes</option><option value="invited">To people who haven't answered</option></select><button class="btn sm">Send</button></p><p class="hint">Goes to everyone's agent and onto this page.</p></form>` : ""}
 ${open && friends.length ? `<h3 style="margin-top:22px">Invite friends</h3><form method="post" action="${self}/invite"><div style="display:grid;gap:6px;margin:8px 0">${friends.map((f) => `<label style="margin:0;font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="f" value="${esc(f.id)}">${esc(f.name)} <span class="muted small">@${esc(f.username)}</span></label>`).join("")}</div><button class="btn sm">Invite</button><p class="hint">Their agents get the invite in their next briefing.</p></form>` : ""}
 ${open ? `<h3 style="margin-top:22px">Start a poll</h3><form method="post" action="${self}/poll"><input name="q" maxlength="140" placeholder="Pizza or tacos?" required><textarea name="options" placeholder="One option per line" required style="min-height:80px;margin-top:8px"></textarea><p class="row" style="margin-top:8px"><label style="margin:0;font-weight:500;display:flex;gap:8px;align-items:center"><input type="checkbox" name="multi" value="1">People can pick more than one</label><button class="btn sm">Start poll</button></p></form>` : ""}
@@ -602,7 +628,7 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 
   const body = `<div class="ev"><aside class="poster">${poster}</aside><main class="evmain">
 <nav class="evnav">${me ? `<a href="/new">Host</a><a href="/me">Your Huddle</a>` : `<a href="/login">Sign in</a>`}</nav>
-<p class="kicker">${amHost ? "You're hosting" : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
+<p class="kicker">${amHost ? "You're hosting" : ev.tagAlong ? `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "are" : "is"} going. Tag along if you're around` : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
 <h1>${esc(ev.title)}</h1>
 <div class="facts">
 <div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${!ev.dateTbd && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
@@ -615,7 +641,7 @@ ${about}${polls}${guestsSec}${chip}${bring}${wall}${photos}${hostSec}
 <p class="muted small" style="margin-top:30px">${me ? "" : `<a href="/join">Get Huddle</a> and your agent can RSVP for you.`}</p>
 </main></div>`;
 
-  const desc = `${ev.dateTbd ? "Date TBD" : fmt(ev.startsAt, ev.tz)}${ev.place && !ev.hideAddress ? `, ${ev.place.name}` : ev.area ? `, ${ev.area}` : ""}. Hosted by ${host.name}.`;
+  const desc = `${ev.dateTbd ? "Date TBD" : fmt(ev.startsAt, ev.tz)}${ev.place && ev.placeShown !== "going" ? `, ${ev.place.name}` : ev.area ? `, ${ev.area}` : ""}. Hosted by ${host.name}.`;
   return layout({
     title: `${ev.title}`,
     me,
@@ -680,19 +706,20 @@ ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <label>Poster colour</label><div class="swatches">${THEMES.map((k) => `<label><input type="radio" name="theme" value="${k}"${chk(k === theme)}><span style="background:${THEME[k].bg}" title="${k}"></span></label>`).join("")}</div>
 <label>Starts</label><input type="datetime-local" required data-iso="startsAtIso" value="${esc(localInput(ev?.startsAt, tz))}"><input type="hidden" name="startsAtIso">
 <label>Ends <span class="muted" style="font-weight:400">(optional)</span></label><input type="datetime-local" data-iso="endsAtIso" value="${esc(localInput(ev?.endsAt, tz))}"><input type="hidden" name="endsAtIso"><input type="hidden" name="tz">
+<label>Who it's for</label><select name="sharing">${SHARING.map(([v, l]) => `<option value="${v}"${sharingOf(ev) === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+<label>Who sees who's coming</label><select name="guestList">${(editing ? [] : [["", "Match who it's for"]]).concat([["all", "Everyone who can see the plan"], ["guests", "Only people going"], ["count", "No one, just the numbers"]]).map(([v, l]) => `<option value="${v}"${(editing ? ev?.guestList : "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Place</label><input name="placeName" maxlength="80" value="${esc(ev?.place?.name)}" placeholder="Mission Bowling Club">
 <label>Address</label><input name="address" maxlength="160" value="${esc(ev?.place?.address)}">
-<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="hideAddress" value="1"${chk(ev?.hideAddress ?? true)}>Only show the address to people who are going</label>
+<label>Who sees where it is</label><select name="placeShown">${(editing ? [] : [["", "Match who it's for"]]).concat([["all", "Everyone who can see the plan"], ["name", "Everyone sees the place, the address once they're going"], ["going", "Only people going"]]).map(([v, l]) => `<option value="${v}"${(editing ? ev?.placeShown : "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Online <span class="muted" style="font-weight:400">(for friends far away; with a place too, it's hybrid)</span></label><select name="platform"><option value="">Not online</option>${CALL_PLATFORMS.map((k) => `<option value="${k}"${ev?.call?.platform === k ? " selected" : ""}>${CALLS[k].label}${k === "jitsi" ? " (Huddle makes the room)" : ""}</option>`).join("")}</select>
 <label>Join link <span class="muted" style="font-weight:400">(optional: your saved room or your agent fills it in)</span></label><input name="callUrl" maxlength="300" value="${esc(ev?.call?.url)}" placeholder="https://discord.gg/…">
 <label>How to join</label><input name="callHow" maxlength="140" value="${esc(ev?.call?.how)}" placeholder="Voice channel #game-night, bring a controller">
+<label>Who sees the join link</label><select name="linkShown">${(editing ? [] : [["", "Match who it's for"]]).concat([["all", "Everyone who can see the plan"], ["going", "Only people who said yes or maybe"]]).map(([v, l]) => `<option value="${v}"${(editing ? ev?.linkShown : "") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Details</label><textarea name="description" maxlength="2000">${esc(ev?.description)}</textarea>
 <label>Spots</label><input name="capacity" type="number" min="1" max="2000" value="${esc(ev?.capacity ?? ev?.target ?? "")}" placeholder="No limit" style="width:140px">
+<label>Spots held for new faces <span class="muted" style="font-weight:400">(when people ask to come: for people who don't know anyone there yet; by default 1 in 5 from 15 spots)</span></label><input name="newFaces" type="number" min="0" max="500" value="${esc(ev?.newFaces ?? "")}" placeholder="Default" style="width:140px">
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="waitlist" value="1"${chk(ev?.waitlist ?? true)}>Waitlist when it's full</label>
 <label>+1s per guest</label><select name="maxPlusOnes" style="width:140px">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(ev?.maxPlusOnes ?? 0) === n ? " selected" : ""}>${n ? n : "None"}</option>`).join("")}</select>
-<label>Who can RSVP</label><select name="visibility">${[["invite", "Only people I invite"], ["friends", "People I invite, and suggested to my friends"], ["link", "Anyone with the link"]].map(([v, l]) => `<option value="${v}"${(ev?.visibility ?? "invite") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
-<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="approval" value="1"${chk(ev?.approval)}>I approve each RSVP that comes through the link</label>
-<label>Who sees the guest list</label><select name="guestList">${[["all", "Everyone who opens the page"], ["guests", "Only guests"], ["count", "No one, just the numbers"]].map(([v, l]) => `<option value="${v}"${(ev?.guestList ?? "all") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Questions for guests <span class="muted" style="font-weight:400">(one per line, end with * to require)</span></label><textarea name="questions" placeholder="Any food allergies?">${esc((ev?.questions ?? []).map((q) => q.q + (q.required ? "*" : "")).join("\n"))}</textarea>
 ${editing ? "" : `<label>Bring list <span class="muted" style="font-weight:400">(one per line)</span></label><textarea name="bring" placeholder="Chips\nIce">${esc((ev?.bring ?? []).map((b) => b.what).join("\n"))}</textarea>`}
 <label>Chip in</label><div class="row" style="flex-wrap:nowrap"><input name="chipAmount" type="number" min="0" max="5000" step="1" placeholder="$ each" value="${esc(ev?.chipIn?.amount ?? "")}" style="width:120px"><input name="chipNote" maxlength="140" placeholder="For the lane and shoes" value="${esc(ev?.chipIn?.note)}" style="flex:1"></div>

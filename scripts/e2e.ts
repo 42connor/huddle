@@ -125,7 +125,7 @@ log("Pip", r.say);
 await sam("profile_update", { by: "person", rules: { autonomy: "auto", autoYes: ["bowling"] } });
 
 console.log('\n4. Connor: "host bowling Friday, 3 spots, +1s ok, ask shoe size, chip in $20"');
-r = await connor("event_plan", { idea: "bowling Friday night", startsAt: fri.toISOString(), place: { name: "Mission Bowling Club", address: "3176 17th St, San Francisco" }, guests: 3, maxPlusOnes: 1, questions: ["Shoe size?*"], chipIn: { amount: 20, venmo: "@connorh", note: "lane + shoes" }, bring: ["snacks", "a speaker"], theme: "lime", emoji: "🎳", visibility: "friends" });
+r = await connor("event_plan", { idea: "bowling Friday night", startsAt: fri.toISOString(), place: { name: "Mission Bowling Club", address: "3176 17th St, San Francisco" }, guests: 3, maxPlusOnes: 1, questions: ["Shoe size?*"], chipIn: { amount: 20, venmo: "@connorh", note: "lane + shoes" }, bring: ["snacks", "a speaker"], theme: "lime", emoji: "🎳", visibility: "friends", privacy: { place: "name" } });
 log("Juniper", r.say);
 const evId = r.data.id;
 r = await connor("event_invite", { eventId: evId });
@@ -212,7 +212,7 @@ ok(/Dana Cruz is checked in/.test(page), "the host scans it and she's checked in
 ok(/Show this to the host/.test(await (await dana.go(`/e/${evId}/door/${danaTok}`)).text()), "a guest scanning it is told to show the host");
 
 console.log("\n12. Hosting from the website: approval, photos, edit, calendar");
-page = await connorB.submit("/new", { title: "Rooftop dinner", emoji: "🍝", theme: "cobalt", startsAtIso: new Date(+fri + 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", hideAddress: "1", capacity: "10", waitlist: "1", maxPlusOnes: "0", visibility: "link", approval: "1", guestList: "guests", questions: "Any allergies?", bring: "wine\nbread", tz: "America/Los_Angeles" });
+page = await connorB.submit("/new", { title: "Rooftop dinner", emoji: "🍝", theme: "cobalt", startsAtIso: new Date(+fri + 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", placeShown: "name", capacity: "10", waitlist: "1", maxPlusOnes: "0", sharing: "ask", guestList: "guests", questions: "Any allergies?", bring: "wine\nbread", tz: "America/Los_Angeles" });
 const ev2 = page.match(/\/e\/(ev_[\w-]+)\/edit/)![1];
 ok(/Your page is up/.test(flashOf(page) ?? ""), "the page is up");
 const eli = browser();
@@ -220,8 +220,11 @@ page = await eli.submit(`/e/${ev2}/rsvp`, { name: "Eli", answer: "yes" });
 ok(/approve/.test(flashOf(page) ?? ""), "a link guest has to be approved");
 ok(!page.includes("1 Secret St"), "and sees no address yet");
 r = await connor("event_guests", { eventId: ev2 });
-const eliId = r.data.find((g: any) => g.name === "Eli").guestId;
-r = await connor("event_guests", { eventId: ev2, action: "approve", guestId: eliId });
+const eliId = r.data.guests.find((g: any) => g.name === "Eli").guestId;
+ok(r.data.requests.asking === 1 && r.data.guests.find((g: any) => g.name === "Eli").card.newFace, "the host's agent sees Eli's request card: a new face");
+ok(r.data.guests.find((g: any) => g.name === "Eli").answers === undefined, "a link guest's answers stay off the agent's guest list");
+ok(/your person's call/.test(await connor("event_guests", { eventId: ev2, action: "approve", guestId: eliId }).then(() => "", (e) => e.message)), "the agent can't let someone in on its own");
+r = await connor("event_guests", { eventId: ev2, action: "approve", guestId: eliId, by: "person" });
 ok(r.data.status === "yes", "the host's agent approves Eli");
 const tiny = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
 const fd = new FormData();
@@ -235,7 +238,7 @@ ok(res.headers.get("content-type") === "image/png" && /sandbox/.test(res.headers
 const fake = new FormData();
 fake.append("file", new File(["<svg onload=alert(1)>"], "x.png", { type: "image/png" }));
 ok((await eli.go(`/e/${ev2}/photos`, { method: "POST", body: fake, headers: { origin: base } })).status === 415, "a non-image is refused whatever it claims to be");
-page = await connorB.submit(`/e/${ev2}/edit`, { title: "Rooftop dinner", theme: "pink", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", hideAddress: "1", capacity: "10", waitlist: "1", maxPlusOnes: "0", visibility: "link", approval: "1", guestList: "guests", questions: "Any allergies?" });
+page = await connorB.submit(`/e/${ev2}/edit`, { title: "Rooftop dinner", theme: "pink", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", placeShown: "name", capacity: "10", waitlist: "1", maxPlusOnes: "0", sharing: "ask", guestList: "guests", questions: "Any allergies?" });
 ok(/Saved/.test(flashOf(page) ?? ""), "the host edits the date on the web");
 const ics = await (await eli.go(`/e/${ev2}.ics`)).text();
 ok(ics.includes("BEGIN:VEVENT") && ics.includes("1 Secret St"), "add to calendar, with the address for guests going");
@@ -268,7 +271,7 @@ const script = await fetch(`${base}/muse/${connorToken}.sh`).then((x) => x.text(
 ok(script.includes(".muse-plugin/plugin.json"), "the Muse install script is served");
 
 console.log("\n15. Friends-only events show up for friends' agents");
-page = await connorB.submit("/new", { title: "Sunday climb", emoji: "🧗", theme: "mint", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Mission Cliffs", capacity: "", waitlist: "1", maxPlusOnes: "0", visibility: "friends", guestList: "all", questions: "" });
+page = await connorB.submit("/new", { title: "Sunday climb", emoji: "🧗", theme: "mint", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Mission Cliffs", capacity: "", waitlist: "1", maxPlusOnes: "0", sharing: "friends", guestList: "all", questions: "" });
 const ev4 = page.match(/\/e\/(ev_[\w-]+)\/edit/)![1];
 r = await priya("events_discover");
 ok(r.data.some((e: any) => e.id === ev4), "Priya's agent finds the friends-only event she wasn't invited to");
@@ -401,6 +404,70 @@ await assert.rejects(late("message_send", { to: "@connor", text: "hi" }), /New a
 r = await late("profile_update", { by: "agent", interests: ["chess"] });
 LIMITS.joinCooldownHours = 0;
 ok(r.data.profile.interests.includes("chess"), "the join cooldown blocks reaching out, not setting up");
+
+console.log("\n20. Tag along or invite-only, privacy, and new faces");
+const later = (h: number) => new Date(Date.now() + h * 3_600_000).toISOString();
+const evOf = async (who: typeof connor, id: string) => (await who("events", { eventId: id })).data;
+// Tag along: "I'm going to the beach, come if you're around"
+r = await connor("event_plan", { idea: "Glenelg beach this arvo", title: "Glenelg Beach", startsAt: later(5), place: { name: "Glenelg Beach", address: "Moseley Square" }, tagAlong: true });
+const beach = r.data.id;
+ok(r.data.settings.tagAlong && r.data.settings.privacy.place === "everyone" && r.data.settings.privacy.guests === "everyone" && !r.data.askPrivacy, "a tag-along plan is open and shows everything by default");
+r = await connor("event_invite", { eventId: beach });
+log("Huddle", r.say);
+ok(/know they can tag along/.test(r.say) && !r.data.guests?.length, "sending it tells every friend, and invites no one in particular");
+r = await priya("briefing");
+const tag = r.data.items.find((x: any) => x.eventId === beach);
+log("Wren", tag.say);
+ok(/No pressure, come along if you're around/.test(tag.say) && /Glenelg Beach/.test(tag.say), "friends' agents get a low-key heads-up, place and all");
+ok(!r.data.items.some((x: any) => x.eventId === beach && x.kind === "invite"), "it isn't an invite to answer");
+r = await priya("event_respond", { eventId: beach, answer: "yes", by: "person" });
+r = await sam("briefing");
+ok(/Priya is going/.test(r.data.items.find((x: any) => x.eventId === beach)?.say ?? ""), "later heads-ups say who's going") ;
+LIMITS.broadcastsPerDay = 1;
+r = await connor("event_plan", { idea: "coffee", title: "Coffee at Exchange", startsAt: later(3), place: { name: "Exchange" }, tagAlong: true });
+await assert.rejects(connor("event_invite", { eventId: r.data.id }), /plans today/);
+LIMITS.broadcastsPerDay = 3;
+ok(true, "a host can only tell all their friends about a few plans a day");
+
+// Private: invite-only, and the host is asked who sees what
+r = await connor("event_plan", { idea: "dinner at mine", title: "Dinner at mine", startsAt: later(30), place: { name: "Connor's place", address: "1 Hidden Lane" }, with: ["@samlee"] });
+ok(r.data.settings.visibility === "invite" && r.data.settings.privacy.guests === "going" && r.data.settings.privacy.place === "name", "a private plan keeps the guest list and address to people going");
+log("Huddle", r.data.askPrivacy);
+ok(/private/i.test(r.data.askPrivacy ?? ""), "and asks the host to confirm who sees what");
+r = await connor("event_plan", { idea: "secret bar", title: "Secret bar", startsAt: later(30), place: { name: "The Hidden Bar", address: "2 Back Alley" }, with: ["@samlee"], privacy: { guests: "nobody", place: "going" } });
+const bar = r.data.id;
+ok(!r.data.askPrivacy || !/where it is|who's coming/.test(r.data.askPrivacy), "no need to ask about what the host already set");
+await connor("event_invite", { eventId: bar });
+r = await sam("briefing");
+const barInv = r.data.items.find((x: any) => x.eventId === bar && x.kind === "invite");
+log("Otto", barInv.say);
+ok(!/Hidden Bar/.test(barInv.say) && !/Hidden Bar|Back Alley/.test(JSON.stringify(await evOf(sam, bar))), "with place: going, invitees don't learn where until they say yes");
+await sam("event_respond", { eventId: bar, answer: "yes", by: "person" });
+const barView = await evOf(sam, bar);
+ok(barView.place.name === "The Hidden Bar" && barView.place.address === "2 Back Alley", "once they're in, they get the place and address");
+
+// Asking to come: the host decides, with room held for new faces
+r = await connor("event_plan", { idea: "warehouse party", title: "Warehouse party", startsAt: later(48), place: { name: "The Warehouse" }, visibility: "link", approval: true, capacity: 4, newFaces: 2 });
+const party = r.data.id;
+for (const who of [priya, sam, jo]) await who("event_respond", { eventId: party, answer: "yes", by: "person" });
+const eve = await newbie("Eve Stranger");
+await eve("event_respond", { eventId: party, answer: "yes", by: "person" });
+r = await connor("event_guests", { eventId: party });
+log("Huddle", r.say);
+const card = (n: string) => r.data.guests.find((g: any) => g.name.startsWith(n));
+ok(r.data.requests.asking === 4 && r.data.requests.newFaces === 1 && r.data.requests.heldLeft === 2, "the host sees who's asking and the spots held for new faces");
+ok(card("Sam").card.knows.includes("Connor") && !card("Sam").card.newFace && card("Eve").card.newFace, "cards say who people know, and flag new faces");
+ok(!("interests" in card("Sam").card), "a small event's cards stay short");
+const approve = (g: string) => connor("event_guests", { eventId: party, action: "approve", guestId: card(g).guestId, by: "person" });
+await approve("Priya");
+await approve("Sam");
+await assert.rejects(approve("Jo"), /held for new faces/);
+ok(true, "once the other spots are taken, a friend of a friend can't take a held spot");
+r = await approve("Eve");
+ok(r.data.status === "yes", "a new face gets one of the held spots");
+await connor("event_update", { eventId: party, capacity: 40 });
+const big = (await connor("event_guests", { eventId: party })).data.guests.find((g: any) => g.name.startsWith("Jo"));
+ok(Array.isArray(big.card.interests) || "bio" in big.card, "on a big event, cards carry more about the person");
 
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);
