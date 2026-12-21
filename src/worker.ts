@@ -1,0 +1,37 @@
+// Cloudflare: the Worker forwards every request to one Durable Object, which holds all of Huddle
+// in its SQLite storage and runs requests one at a time (so a transaction never interleaves).
+import { DurableObject } from "cloudflare:workers";
+import wasm from "@resvg/resvg-wasm/index_bg.wasm";
+import syne7 from "../assets/fonts/Syne_700Bold.ttf";
+import syne8 from "../assets/fonts/Syne_800ExtraBold.ttf";
+import onest4 from "../assets/fonts/Onest_400Regular.ttf";
+import onest6 from "../assets/fonts/Onest_600SemiBold.ttf";
+import { makeApp, type Handler } from "./app.js";
+import { makeRenderer } from "./render.js";
+import { sqlStore } from "./store-sql.js";
+
+interface Env {
+  HUDDLE: DurableObjectNamespace<HuddleDO>;
+  PUBLIC_URL?: string;
+}
+
+const png = makeRenderer(async () => ({ wasm, fonts: [syne7, syne8, onest4, onest6].map((f) => new Uint8Array(f as ArrayBuffer)) }));
+
+export class HuddleDO extends DurableObject<Env> {
+  app: Handler;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined });
+  }
+  async fetch(req: Request) {
+    return this.app(req, { ip: req.headers.get("cf-connecting-ip") ?? undefined });
+  }
+}
+
+export default {
+  async fetch(req: Request, env: Env) {
+    const u = new URL(req.url);
+    if (u.protocol === "http:" && !["localhost", "127.0.0.1"].includes(u.hostname)) return Response.redirect(`https://${u.host}${u.pathname}${u.search}`, 301);
+    return env.HUDDLE.get(env.HUDDLE.idFromName("main")).fetch(req);
+  },
+} satisfies ExportedHandler<Env>;

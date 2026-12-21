@@ -1,0 +1,283 @@
+// End to end over real HTTP: real MCP clients for the agents, plain fetch with cookies for people
+// on the website. Run with STORE=sql to use the SQLite store (the one Cloudflare runs) via node:sqlite.
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { Client } from "@modelcontextprotocol/sdk/client/index.js";
+import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
+import { fileStore } from "../src/store-file.js";
+import { sqlStore } from "../src/store-sql.js";
+import { createUser, liveCode } from "../src/social.js";
+import { startNode } from "../src/node.js";
+import type { Store } from "../src/store.js";
+
+const dir = mkdtempSync(join(tmpdir(), "huddle-e2e-"));
+let store: Store;
+if (process.env.STORE === "sql") {
+  const db = new DatabaseSync(":memory:");
+  // Like Cloudflare's SqlStorage: exec runs right away; toArray reads the rows.
+  store = sqlStore({
+    exec: (q: string, ...b: unknown[]) => {
+      const rows = (/^\s*select/i.test(q) ? db.prepare(q).all(...(b as any[])) : (db.prepare(q).run(...(b as any[])), [])) as Record<string, unknown>[];
+      return { toArray: () => rows };
+    },
+  });
+  console.log("(SQLite store)");
+} else store = fileStore(dir);
+const port = 18787 + Math.floor(Math.random() * 1000);
+const base = `http://127.0.0.1:${port}`;
+const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
+
+async function agent(mcpUrl: string) {
+  const c = new Client({ name: "test-agent", version: "1" });
+  await c.connect(new StreamableHTTPClientTransport(new URL(mcpUrl)));
+  return async (name: string, args: Record<string, unknown> = {}) => {
+    const r: any = await c.callTool({ name, arguments: args });
+    const text = r.content.find((x: any) => x.type === "text")?.text ?? "";
+    if (r.isError) throw new Error(`${name}: ${text}`);
+    const i = text.indexOf("\n\n");
+    const json = text.trimStart().startsWith("{") || text.trimStart().startsWith("[") ? text : text.slice(i + 2);
+    let data: any;
+    try { data = JSON.parse(json); } catch { data = undefined; }
+    return { say: i > 0 && !text.trimStart().startsWith("{") ? text.slice(0, i) : "", data, raw: r };
+  };
+}
+
+/** A person in a browser: keeps cookies, follows nothing automatically. */
+function browser() {
+  const jar = new Map<string, string>();
+  const go = async (path: string, init: RequestInit & { form?: Record<string, string | string[]> } = {}) => {
+    const headers = new Headers(init.headers);
+    if (jar.size) headers.set("cookie", [...jar].map(([k, v]) => `${k}=${v}`).join("; "));
+    let body = init.body;
+    if (init.form) {
+      const p = new URLSearchParams();
+      for (const [k, v] of Object.entries(init.form)) for (const x of [v].flat()) p.append(k, x);
+      body = p;
+      headers.set("origin", base);
+    }
+    const r = await fetch(base + path, { ...init, body, headers, method: init.method ?? (init.form ? "POST" : "GET"), redirect: "manual" });
+    for (const c of r.headers.getSetCookie()) {
+      const [kv] = c.split(";");
+      const [k, v] = [kv.slice(0, kv.indexOf("=")), kv.slice(kv.indexOf("=") + 1)];
+      if (/Max-Age=0/.test(c)) jar.delete(k);
+      else jar.set(k, v);
+    }
+    return r;
+  };
+  /** Post a form and follow the redirect, returning the page that lands. */
+  const submit = async (path: string, form: Record<string, string | string[]>) => {
+    const r = await go(path, { form });
+    assert.ok([200, 303, 400, 401].includes(r.status), `${path} → ${r.status}`);
+    if (r.status === 303) return (await go(r.headers.get("location")!)).text();
+    return r.text();
+  };
+  return { go, submit, jar };
+}
+const log = (who: string, s: string) => s && console.log(`  ${who.padEnd(7)}│ ${s.split("\n").join(`\n  ${"".padEnd(7)}│ `)}`);
+const ok = (cond: unknown, what: string) => (assert.ok(cond, what), console.log(`  ✓ ${what}`));
+const flashOf = (html: string) => html.match(/class="flash[^"]*">([^<]*)</)?.[1]?.replace(/&#39;/g, "'");
+// A Friday two weeks out, 7pm in San Francisco (the test people's time zone).
+const d0 = new Date(Date.now() + 14 * 86_400_000);
+d0.setUTCDate(d0.getUTCDate() + ((5 - d0.getUTCDay() + 7) % 7));
+const fri = new Date(`${d0.toISOString().slice(0, 10)}T19:00:00-08:00`);
+
+// Connor makes an account (the CLI path).
+const { token: connorToken, code } = store.tx((db) => { const r = createUser(db, { name: "Connor Hood", username: "connor" }); return { token: r.token, code: liveCode(db, r.user) }; });
+const connor = await agent(`${base}/mcp/u/${connorToken}`);
+
+console.log("\n1. Connor's agent fills a deep profile");
+let r = await connor("profile_get");
+ok(r.data.gaps.length >= 4, "a new profile has gaps");
+r = await connor("profile_update", { by: "agent", agentName: "Juniper", agentPlatform: "Muse", tz: "America/Los_Angeles", interests: ["bowling", "climbing", "sushi", "techno"], homeArea: "Mission, SF", job: "builds apps", prompts: [{ q: "Perfect Saturday", a: "Bouldering then tacos" }], spots: ["Mission Bowling Club", "Dolores Park"], vibe: { groupSize: "small", energy: "chill" }, food: "vegetarian" });
+ok(r.data.profile.prompts[0].a === "Bouldering then tacos" && r.data.profile.spots.length === 2, "prompts, spots and vibe saved");
+await assert.rejects(connor("profile_update", { by: "agent", birthday: "03-14" }), /told you/);
+ok(true, "an agent can't guess a birthday");
+await assert.rejects(connor("profile_update", { by: "agent", tz: "Mars/Olympus" }), /time zone/);
+
+console.log("\n2. Connect card");
+r = await connor("my_qr");
+const img = r.raw.content.find((x: any) => x.type === "image");
+ok(img && img.data.length > 10_000, "my_qr returns a PNG");
+writeFileSync(join(dir, "card.png"), Buffer.from(img.data, "base64"));
+
+console.log("\n3. Sam and Priya scan the QR and join on the website");
+const samB = browser(), priyaB = browser();
+ok((await samB.go(`/c/${code}`)).status === 200, "the QR opens a join page");
+ok((await samB.go(`/c/${code}.png`)).headers.get("content-type") === "image/png", "the card image is served");
+const joinVia = async (b: ReturnType<typeof browser>, form: Record<string, string>) => {
+  const html = await b.submit(`/c/${code}`, form);
+  const m = html.match(/(http:\/\/127\.0\.0\.1:\d+\/mcp\/u\/[\w-]+)/);
+  assert.ok(m, "join shows the private MCP link once");
+  assert.ok(b.jar.has("hs"), "and signs you in");
+  return m[1];
+};
+const sam = await agent(await joinVia(samB, { name: "Sam Lee", username: "samlee", agentName: "Otto", agentPlatform: "Muse", interests: "bowling, climbing, ramen", tz: "America/Los_Angeles" }));
+const priya = await agent(await joinVia(priyaB, { name: "Priya Shah", agentName: "Wren", agentPlatform: "Claude", interests: "techno, sushi, pottery" }));
+ok((await samB.go("/me")).status === 200, "Sam lands on his Huddle page");
+const joToken = store.tx((db) => createUser(db, { name: "Jo Park", username: "jopark", agentName: "Pip", interests: ["bowling", "karaoke"] }).token);
+const jo = await agent(`${base}/mcp/u/${joToken}`);
+r = await jo("connect", { code: `${base}/c/${code}` });
+log("Pip", r.say);
+await sam("profile_update", { by: "person", rules: { autonomy: "auto", autoYes: ["bowling"] } });
+
+console.log('\n4. Connor: "host bowling Friday, 3 spots, +1s ok, ask shoe size, chip in $20"');
+r = await connor("event_plan", { idea: "bowling Friday night", startsAt: fri.toISOString(), place: { name: "Mission Bowling Club", address: "3176 17th St, San Francisco" }, guests: 3, maxPlusOnes: 1, questions: ["Shoe size?*"], chipIn: { amount: 20, venmo: "@connorh", note: "lane + shoes" }, bring: ["snacks", "a speaker"], theme: "lime", emoji: "🎳", visibility: "friends" });
+log("Juniper", r.say);
+const evId = r.data.id;
+r = await connor("event_invite", { eventId: evId });
+log("Juniper", r.say);
+
+console.log("\n5. Sam's agent gets the invite in the briefing");
+r = await sam("briefing");
+const inv = r.data.items.find((x: any) => x.kind === "invite");
+log("Otto", inv.say);
+ok(/Connor invited you/.test(inv.say), "the briefing says who invited you");
+await assert.rejects(sam("event_respond", { eventId: evId, answer: "yes", by: "agent" }), /Shoe size/);
+ok(true, "a required question blocks a yes until answered");
+r = await sam("event_respond", { eventId: evId, answer: "yes", by: "person", answers: { "Shoe size?": "10" }, plusOnes: 1 });
+log("Otto", r.say);
+await sam("briefing_ack", { ids: (await sam("briefing")).data.items.map((x: any) => x.id) });
+
+console.log("\n6. Dana (no account) RSVPs on the page");
+const dana = browser();
+let page = await (await dana.go(`/e/${evId}`)).text();
+ok(page.includes('property="og:image"'), "the page has a link preview");
+ok(!page.includes("3176 17th St"), "the address is hidden until you're going");
+const qid = page.match(/name="q_([\w-]+)"/)![1];
+page = await dana.submit(`/e/${evId}/rsvp`, { name: "Dana Cruz", contact: "dana@example.com", answer: "yes", [`q_${qid}`]: "8" });
+log("page", flashOf(page) ?? "");
+ok(/You.re going/.test(page) && page.includes("3176 17th St"), "Dana is going and now sees the address");
+ok([...dana.jar.keys()].some((k) => k.startsWith("hg_")), "Dana's browser remembers her RSVP");
+
+console.log("\n7. Full: Priya joins the waitlist; Sam drops and the line moves");
+r = await priya("event_respond", { eventId: evId, answer: "yes", by: "person", answers: { "Shoe size?": "7" } });
+log("Wren", r.say);
+ok(/waitlist/.test(r.say), "it's full, so Priya is on the waitlist");
+await sam("event_respond", { eventId: evId, answer: "no", by: "person", note: "sorry, work thing" });
+r = await priya("briefing");
+ok(r.data.items.some((x: any) => /off the waitlist/.test(x.title)), "Priya's agent hears she's off the waitlist");
+
+console.log("\n8. The wall, blasts and reactions");
+page = await dana.submit(`/e/${evId}/post`, { text: "So excited!! who's driving" });
+ok(page.includes("who&#39;s driving"), "Dana's post is on the wall");
+r = await connor("briefing");
+ok(r.data.items.some((x: any) => x.kind === "wall" && x.fromAgent), "Connor's agent hears about it, marked as someone else's words");
+const postId = (await connor("events", { eventId: evId })).data.wall.find((p: any) => p.kind === "post").id;
+await priya("event_post", { eventId: evId, replyTo: postId, text: "I can drive 2" });
+await priya("event_post", { eventId: evId, replyTo: postId, react: "🔥" });
+r = await connor("event_post", { eventId: evId, blast: true, text: "Lane 6, come hungry", audience: "going" });
+log("Juniper", r.say);
+r = await priya("briefing");
+ok(r.data.items.some((x: any) => x.kind === "blast" && /Lane 6/.test(x.say)), "the blast reaches going guests' agents");
+await assert.rejects(priya("event_post", { eventId: evId, blast: true, text: "hi all" }), /host/);
+ok(true, "only hosts can blast");
+
+console.log("\n9. Polls, bring list, chip-in");
+r = await connor("event_poll", { eventId: evId, action: "create", q: "Pizza after?", options: ["Pizza", "Tacos"] });
+let ev = (await connor("events", { eventId: evId })).data;
+const pollId = ev.polls[0].id;
+const optId = ev.polls[0].options[1].id;
+await priya("event_poll", { eventId: evId, action: "vote", pollId, optionIds: [optId] });
+await dana.submit(`/e/${evId}/vote`, { poll: pollId, o: optId });
+ev = (await connor("events", { eventId: evId })).data;
+ok(ev.polls[0].options[1].votes === 2, "an agent and a web guest both voted");
+const snacks = ev.bring.find((b: any) => b.what === "snacks");
+r = await priya("event_bring", { eventId: evId, action: "claim", itemId: "snacks" });
+ok(/snacks/.test(r.say), "Priya's agent claims the snacks");
+page = await dana.submit(`/e/${evId}/claim`, { item: snacks.id, claim: "1" });
+ok(/already bringing/.test(flashOf(page) ?? ""), "Dana can't take what Priya claimed");
+page = await dana.submit(`/e/${evId}/paid`, { paid: "1" });
+ok(page.includes("venmo.com/connorh") && page.includes("Marked as paid"), "chip-in links and honor-system paid");
+
+console.log("\n10. Connor signs in on the web from a link his agent gives him");
+r = await connor("web_link", { to: `/e/${evId}` });
+const loginPath = new URL(r.data.link).pathname + new URL(r.data.link).search;
+const connorB = browser();
+let res = await connorB.go(loginPath);
+ok(res.status === 303 && res.headers.get("location") === `/e/${evId}`, "the one-time link signs in and lands on the event");
+ok((await browser().go(loginPath)).status === 400, "the link only works once");
+page = await (await connorB.go(`/e/${evId}`)).text();
+ok(page.includes("Host tools") && page.includes("Dana Cruz") && page.includes("dana@example.com"), "hosts see the full guest list with contacts");
+
+console.log("\n11. Tickets and check-in at the door");
+page = await (await dana.go(`/e/${evId}/ticket`)).text();
+ok(page.includes("<svg") && page.includes("Dana Cruz"), "Dana has a QR ticket");
+const danaTok = decodeURIComponent(dana.jar.get(`hg_${evId}`)!);
+page = await (await connorB.go(`/e/${evId}/door/${danaTok}`)).text();
+ok(/Dana Cruz is checked in/.test(page), "the host scans it and she's checked in");
+ok(/Show this to the host/.test(await (await dana.go(`/e/${evId}/door/${danaTok}`)).text()), "a guest scanning it is told to show the host");
+
+console.log("\n12. Hosting from the website: approval, photos, edit, calendar");
+page = await connorB.submit("/new", { title: "Rooftop dinner", emoji: "🍝", theme: "cobalt", startsAtIso: new Date(+fri + 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", hideAddress: "1", capacity: "10", waitlist: "1", maxPlusOnes: "0", visibility: "link", approval: "1", guestList: "guests", questions: "Any allergies?", bring: "wine\nbread", tz: "America/Los_Angeles" });
+const ev2 = page.match(/\/e\/(ev_[\w-]+)\/edit/)![1];
+ok(/Your page is up/.test(flashOf(page) ?? ""), "the page is up");
+const eli = browser();
+page = await eli.submit(`/e/${ev2}/rsvp`, { name: "Eli", answer: "yes" });
+ok(/approve/.test(flashOf(page) ?? ""), "a link guest has to be approved");
+ok(!page.includes("1 Secret St"), "and sees no address yet");
+r = await connor("event_guests", { eventId: ev2 });
+const eliId = r.data.find((g: any) => g.name === "Eli").guestId;
+r = await connor("event_guests", { eventId: ev2, action: "approve", guestId: eliId });
+ok(r.data.status === "yes", "the host's agent approves Eli");
+const tiny = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==", "base64");
+const fd = new FormData();
+fd.append("file", new File([tiny], "x.png", { type: "image/png" }));
+res = await eli.go(`/e/${ev2}/photos`, { method: "POST", body: fd, headers: { origin: base } });
+ok(res.status === 303, "Eli uploads a photo");
+page = await (await eli.go(`/e/${ev2}`)).text();
+const blobId = page.match(/\/b\/(b_[\w-]+)/)![1];
+res = await eli.go(`/b/${blobId}`);
+ok(res.headers.get("content-type") === "image/png" && /sandbox/.test(res.headers.get("content-security-policy") ?? ""), "photos are served as images, sandboxed");
+const fake = new FormData();
+fake.append("file", new File(["<svg onload=alert(1)>"], "x.png", { type: "image/png" }));
+ok((await eli.go(`/e/${ev2}/photos`, { method: "POST", body: fake, headers: { origin: base } })).status === 415, "a non-image is refused whatever it claims to be");
+page = await connorB.submit(`/e/${ev2}/edit`, { title: "Rooftop dinner", theme: "pink", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Connor's roof", address: "1 Secret St", hideAddress: "1", capacity: "10", waitlist: "1", maxPlusOnes: "0", visibility: "link", approval: "1", guestList: "guests", questions: "Any allergies?" });
+ok(/Saved/.test(flashOf(page) ?? ""), "the host edits the date on the web");
+const ics = await (await eli.go(`/e/${ev2}.ics`)).text();
+ok(ics.includes("BEGIN:VEVENT") && ics.includes("1 Secret St"), "add to calendar, with the address for guests going");
+ok((await eli.go(`/e/${ev2}/og.png`)).headers.get("content-type") === "image/png", "the link preview image renders");
+ok(/Sign in as a host/.test(flashOf(await eli.submit(`/e/${ev2}/blast`, { text: "hi" })) ?? ""), "a guest can't blast from the web");
+ok((await eli.go(`/e/${ev2}/edit`)).status === 303, "or edit");
+
+console.log("\n13. Date polls and run it back");
+r = await connor("event_plan", { idea: "climbing session", dateOptions: [new Date(+fri + 3 * 86_400_000).toISOString(), new Date(+fri + 4 * 86_400_000).toISOString()], guests: 2 });
+const ev3 = r.data.id;
+ok(/TBD/.test(r.data.when), "a date poll leaves the date open");
+const datePoll = r.data.polls[0];
+r = await connor("event_poll", { eventId: ev3, action: "pick", pollId: datePoll.id, optionIds: [datePoll.options[1].id] });
+ok(!/TBD/.test(r.data.when), "picking a date sets it");
+r = await connor("event_plan", { idea: "bowling again", copyFrom: evId, startsAt: new Date(+fri + 14 * 86_400_000).toISOString() });
+const copied = store.tx((db) => db.events.find((e) => e.id === r.data.id)!);
+ok(copied.maxPlusOnes === 1 && copied.chipIn?.venmo === "connorh" && copied.questions.length === 1, "run it back copies the settings");
+
+console.log("\n14. Safety");
+ok((await dana.go(`/e/${evId}/post`, { method: "POST", body: new URLSearchParams({ text: "x" }), headers: { origin: "https://evil.example" } })).status === 403, "cross-site form posts are refused");
+r = await connor("event_plan", { idea: "secret thing", startsAt: fri.toISOString(), visibility: "invite" });
+page = await browser().submit(`/e/${r.data.id}/rsvp`, { name: "Stranger", answer: "yes" });
+ok(/invite-only/.test(page), "invite-only events refuse strangers");
+page = await (await browser().go("/@connor")).text();
+ok(page.includes("Connor Hood") && !page.includes("Bouldering then tacos"), "a stranger sees a public profile without the friends-only parts");
+page = await (await samB.go("/@connor")).text();
+ok(page.includes("Bouldering then tacos") && page.includes("Mission Bowling Club"), "a friend sees prompts and spots");
+ok((await fetch(`${base}/mcp/u/not-a-real-token-xxxxxxxxxx`, { method: "POST", body: "{}" })).status === 401, "a wrong MCP key is refused");
+const script = await fetch(`${base}/muse/${connorToken}.sh`).then((x) => x.text());
+ok(script.includes(".muse-plugin/plugin.json"), "the Muse install script is served");
+
+console.log("\n15. Friends-only events show up for friends' agents");
+page = await connorB.submit("/new", { title: "Sunday climb", emoji: "🧗", theme: "mint", startsAtIso: new Date(+fri + 2 * 86_400_000).toISOString(), placeName: "Mission Cliffs", capacity: "", waitlist: "1", maxPlusOnes: "0", visibility: "friends", guestList: "all", questions: "" });
+const ev4 = page.match(/\/e\/(ev_[\w-]+)\/edit/)![1];
+r = await priya("events_discover");
+ok(r.data.some((e: any) => e.id === ev4), "Priya's agent finds the friends-only event she wasn't invited to");
+r = await priya("event_respond", { eventId: ev4, answer: "yes", by: "person" });
+ok(/yes/.test(r.say), "and can join it");
+
+console.log("\n16. Messages between agents");
+await priya("message_send", { to: "@connor", text: "Wren here. Is a veggie spot OK for Connor?", audience: "agent" });
+r = await connor("briefing");
+ok(r.data.items.find((x: any) => x.kind === "message")?.fromAgent, "agent messages are marked as another agent's words");
+
+close();
+console.log(`\nAll checks passed. (data in ${dir})`);

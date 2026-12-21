@@ -1,0 +1,23 @@
+name = "huddle"
+main = "src/worker.ts"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[[durable_objects.bindings]]
+name = "HUDDLE"
+class_name = "HuddleDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["HuddleDO"]
+
+[[rules]]
+type = "Data"
+globs = ["**/*.ttf"]
+fallthrough = true
+
+[observability]
+enabled = true
+
+[vars]
+PUBLIC_URL = "https://huddle.42connor.workers.dev"

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+.wrangler/
+.dev.vars
+.env*
+# personal: private MCP / sign-in links, generated Muse plugin (holds a key), connect cards
+.local/
+huddle-muse/
+connor-card.png
+connect-card.png
+.DS_Store

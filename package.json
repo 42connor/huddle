@@ -1,0 +1,39 @@
+{
+  "name": "huddle-mcp",
+  "version": "0.1.0",
+  "description": "Huddle: your agent throws the party. An agentic Partiful/Luma: deep friend profiles, QR connect, event pages, and agents that invite and RSVP for each other.",
+  "type": "module",
+  "private": true,
+  "license": "UNLICENSED",
+  "bin": {
+    "huddle": "dist/cli.js"
+  },
+  "scripts": {
+    "dev": "tsx src/cli.ts serve",
+    "cli": "tsx src/cli.ts",
+    "worker": "wrangler dev --port 8799",
+    "deploy": "wrangler deploy",
+    "test": "tsx scripts/e2e.ts && STORE=sql tsx scripts/e2e.ts",
+    "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.worker.json",
+    "seed": "tsx scripts/seed.ts"
+  },
+  "dependencies": {
+    "@expo-google-fonts/onest": "^0.4.2",
+    "@expo-google-fonts/syne": "^0.4.2",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "@resvg/resvg-wasm": "^2.6.2",
+    "qrcode": "^1.5.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@cloudflare/workers-types": "^5.20261211.1",
+    "@types/node": "^26.6.6",
+    "@types/pngjs": "^6.0.5",
+    "@types/qrcode": "^1.5.5",
+    "jsqr": "^1.4.0",
+    "pngjs": "^7.0.0",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "wrangler": "^4.173.1"
+  }
+}
