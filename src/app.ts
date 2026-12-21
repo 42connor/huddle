@@ -215,7 +215,7 @@ export function makeApp(opts: AppOptions): Handler {
       }
 
       // ---------- pages ----------
-      if (path === "/" && method === "GET") return page(tx((_, me) => landing(me)));
+      if (path === "/" && method === "GET") return page(tx((_, me) => landing(me, url(""))));
 
       if (path === "/join" || (m = path.match(/^\/c\/([A-Za-z0-9]{4,12})$/))) {
         const code = path === "/join" ? undefined : m![1];
