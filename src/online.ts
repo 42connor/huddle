@@ -12,6 +12,7 @@
 import { randomBytes } from "node:crypto";
 import { CALL_PLATFORMS, fail, id, type Actor, type Call, type CallPlatform, type DB, type EventRec, type PlaceIdea, type Poll, type PollOption, type User } from "./store.js";
 import { safeUrl } from "./guard.js";
+import { keepPin, whereTravel } from "./maps.js";
 import { findFriend, firstName, iso, liveLocation, norm, queue, userById } from "./social.js";
 import { fmt, guestName, guestOf, hostIds, isHost, notifyGuests, type PublicUrl } from "./events.js";
 
@@ -137,6 +138,7 @@ function cleanPlace(p?: Partial<PlaceIdea>): PlaceIdea | undefined {
     rating: p.rating !== undefined && p.rating >= 0 && p.rating <= 5 ? Math.round(p.rating * 10) / 10 : undefined,
     price: p.price?.trim().slice(0, 8) || undefined,
     cuisine: p.cuisine?.trim().slice(0, 40) || undefined,
+    pin: keepPin(p.pin),
   };
 }
 
@@ -231,6 +233,8 @@ export function tally(db: DB, ev: EventRec, poll: Poll, me?: User) {
   const order = [...poll.options].sort((a, b) => score(b) - score(a) || (poll.votes[b.id]?.length ?? 0) - (poll.votes[a.id]?.length ?? 0) || poll.options.indexOf(a) - poll.options.indexOf(b));
   const crewIds = [...hostIds(ev), ...ev.invites.filter((i) => i.userId && ["yes", "maybe", "pending"].includes(i.status)).map((i) => i.userId!)];
   const tz = me?.tz ?? ev.tz;
+  const crew = [...new Set(crewIds)].map((uid) => userById(db, uid));
+  const travel = whereTravel(crew.map((u) => ({ id: u.id, name: u.name, user: u })), order);
   return {
     pollId: poll.id,
     decides: deciderWords(db, ev, poll),
@@ -240,7 +244,8 @@ export function tally(db: DB, ev: EventRec, poll: Poll, me?: User) {
     options: order.map((o) => ({
       id: o.id,
       label: o.label,
-      place: o.place,
+      place: o.place && { ...o.place, pin: undefined },
+      travel: travel.byOption[o.id] && { longest: `${travel.byOption[o.id]!.longest} min`, trips: travel.byOption[o.id]!.trips.map((t) => `${t.name}: ${t.trip}`) },
       why: o.why,
       pitchedBy: o.byName,
       votes: poll.votes[o.id]?.length ?? 0,
@@ -250,8 +255,11 @@ export function tally(db: DB, ev: EventRec, poll: Poll, me?: User) {
       mine: me ? { voted: (poll.votes[o.id] ?? []).includes(`u:${me.id}`), vetoed: (o.vetoes ?? []).includes(`u:${me.id}`) } : undefined,
     })),
     // What a decider's agent needs to find a spot that works for everyone.
-    crew: [...new Set(crewIds)].map((uid) => {
-      const u = userById(db, uid);
+    // Rough trips from everyone's area: the pitch with the shortest longest trip, and a search around the middle.
+    fairest: travel.fairest && `${travel.fairest.label}: nobody travels more than about ${travel.fairest.longest} min`,
+    fairestId: travel.fairest?.id,
+    middle: travel.middle,
+    crew: crew.map((u) => {
       return { name: u.name, food: u.food, favouriteSpots: u.spots.slice(0, 5), area: liveLocation(u)?.area ?? u.homeArea };
     }),
     youCanPick: me ? canPick(ev, poll, me) : undefined,
@@ -272,7 +280,7 @@ export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?
   poll.picked = opt.id;
   ev.placeTbd = undefined;
   const specific = opt.place && (opt.place.address || opt.place.url);
-  ev.place = opt.place ? { name: opt.place.name, address: opt.place.address, url: opt.place.url } : { name: opt.label };
+  ev.place = opt.place ? { name: opt.place.name, address: opt.place.address, url: opt.place.url, pin: keepPin(opt.place.pin) } : { name: opt.label };
   if (!specific) {
     const what = `Find a ${opt.label} spot that works for everyone (see the crew's areas and food in the tally) and set it with event_update place.`;
     if (!ev.bookings.some((b) => b.what === what)) ev.bookings.unshift({ id: id("bk"), what, when: "now", needsApproval: false, status: "todo" });
@@ -281,7 +289,7 @@ export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?
   const line = `${how} ${opt.label} for ${ev.title}${specific ? "" : `; ${firstName(userById(db, ev.hostId))}'s agent is finding the exact spot`}.`;
   notifyGuests(db, ev, by, `where:${poll.id}:picked`, { title: `${ev.title}: it's ${opt.label}`, text: line, say: line });
   if (!me) queue(db, { userId: ev.hostId, key: `event:${ev.id}:where:${poll.id}:picked`, kind: "event", urgent: false, title: `${ev.title}: it's ${opt.label}`, text: line, say: specific ? line : `${line.replace(/; .*$/, ".")} Want me to find the exact spot and book it?`, eventId: ev.id, data: { page: url(`/e/${ev.id}`) } });
-  ev.posts.push({ id: id("po"), by: `u:${by.id}`, name: by.name, kind: "update", text: `Where: ${opt.label}${opt.place?.address ? `, ${opt.place.address}` : ""}.`, at: iso(), replies: [], reactions: {} });
+  ev.posts.push({ id: id("po"), by: `u:${by.id}`, name: by.name, kind: "update", text: `Where: ${opt.label}${opt.place?.address && !ev.hideAddress ? `, ${opt.place.address}` : ""}.`, at: iso(), replies: [], reactions: {} });
   ev.updatedAt = iso();
   return { picked: opt.label, place: ev.place };
 }

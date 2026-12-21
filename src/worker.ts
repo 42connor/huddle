@@ -16,6 +16,12 @@ interface Env {
   FRIEND_CAP?: string;
   JOIN_COOLDOWN_HOURS?: string;
   CODE_USES?: string;
+  /** Maps (all optional; see README): secrets set with `wrangler secret put`. */
+  GOOGLE_MAPS_API_KEY?: string;
+  APPLE_MAPS_TEAM_ID?: string;
+  APPLE_MAPS_KEY_ID?: string;
+  APPLE_MAPS_PRIVATE_KEY?: string;
+  MAPS_GEOCODER?: string;
 }
 
 const png = makeRenderer(async () => ({ wasm, fonts: [syne7, syne8, onest4, onest6].map((f) => new Uint8Array(f as ArrayBuffer)) }));
@@ -24,7 +30,7 @@ export class HuddleDO extends DurableObject<Env> {
   app: Handler;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined, limits: { FRIEND_CAP: env.FRIEND_CAP, JOIN_COOLDOWN_HOURS: env.JOIN_COOLDOWN_HOURS, CODE_USES: env.CODE_USES } });
+    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined, limits: { FRIEND_CAP: env.FRIEND_CAP, JOIN_COOLDOWN_HOURS: env.JOIN_COOLDOWN_HOURS, CODE_USES: env.CODE_USES }, maps: { GOOGLE_MAPS_API_KEY: env.GOOGLE_MAPS_API_KEY, APPLE_MAPS_TEAM_ID: env.APPLE_MAPS_TEAM_ID, APPLE_MAPS_KEY_ID: env.APPLE_MAPS_KEY_ID, APPLE_MAPS_PRIVATE_KEY: env.APPLE_MAPS_PRIVATE_KEY, MAPS_GEOCODER: env.MAPS_GEOCODER } });
   }
   async fetch(req: Request) {
     return this.app(req, { ip: req.headers.get("cf-connecting-ip") ?? undefined });

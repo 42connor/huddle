@@ -13,6 +13,8 @@ import { createUser, liveCode } from "../src/social.js";
 import { startNode } from "../src/node.js";
 import type { Store } from "../src/store.js";
 import { LIMITS } from "../src/guard.js";
+import { configureMaps, MAPS, openAt, readMapsLink, resetMaps } from "../src/maps.js";
+import { generateKeyPairSync, verify as verifySig } from "node:crypto";
 
 const dir = mkdtempSync(join(tmpdir(), "huddle-e2e-"));
 let store: Store;
@@ -27,6 +29,53 @@ if (process.env.STORE === "sql") {
   });
   console.log("(SQLite store)");
 } else store = fileStore(dir);
+// Maps: no test ever reaches Google, Apple or OpenStreetMap. Their answers are canned here, and
+// anything else outside this machine fails the run.
+const realFetch = globalThis.fetch;
+const mapsCalls: Array<{ host: string; path: string; auth?: string; key?: string; body?: any }> = [];
+const AREAS: Record<string, [number, number]> = { "mission, sf": [37.7599, -122.4148], "sunset, sf": [37.7535, -122.495], oakland: [37.8044, -122.2712], "3176 17th st": [37.7637, -122.4193], "199 valencia st": [37.7699, -122.4224] };
+const jsonRes = (v: unknown, status = 200) => new Response(JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+const redirectTo = (loc: string) => new Response(null, { status: 302, headers: { location: loc } });
+let appleVerify: ((jwt: string) => boolean) | undefined;
+globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+  const u = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+  if (u.hostname === "127.0.0.1" || u.hostname === "localhost") return realFetch(input, init);
+  const h = new Headers(init?.headers);
+  mapsCalls.push({ host: u.hostname, path: u.pathname + u.search, auth: h.get("authorization") ?? undefined, key: h.get("x-goog-api-key") ?? undefined, body: init?.body ? JSON.parse(String(init.body)) : undefined });
+  assert.ok(h.get("user-agent") || u.hostname.endsWith("googleapis.com") || u.hostname === "maps-api.apple.com", "Huddle says who it is to OpenStreetMap and link shorteners");
+  if (u.hostname === "nominatim.openstreetmap.org") {
+    const q = (u.searchParams.get("q") ?? "").toLowerCase();
+    const hit = Object.entries(AREAS).find(([k]) => q.startsWith(k));
+    return jsonRes(hit ? [{ lat: String(hit[1][0]), lon: String(hit[1][1]), name: "", display_name: q }] : []);
+  }
+  if (u.hostname === "maps.app.goo.gl") {
+    if (u.pathname === "/kaze") return redirectTo("https://www.google.com/maps/place/Kaze+Sushi,+1450+Valencia+St,+San+Francisco,+CA/@37.75,-122.42,17z/data=!4m6!3m5!1s0x808f7e3:0x1!8m2!3d37.7489!4d-122.4206!16s");
+    if (u.pathname === "/evil") return redirectTo("https://evil.example/collect");
+    return new Response("not found", { status: 404 });
+  }
+  if (u.hostname === "maps.apple" && u.pathname === "/p/lake") return new Response(null, { status: 301, headers: { location: "https://maps.apple.com/place?coordinate=37.8005,-122.26&name=Lake%20Chalet&address=1520%20Lakeside%20Dr%2C%20Oakland" } });
+  if (u.hostname === "maps.apple" && u.pathname === "/p/zeit") return new Response(null, { status: 301, headers: { location: "https://maps.apple.com/place?coordinate=37.7699,-122.4224&name=Zeitgeist&address=199%20Valencia%20St%2C%20San%20Francisco" } });
+  if (u.hostname === "places.googleapis.com") {
+    if (h.get("x-goog-api-key") !== "AIzaTestKey_0123456789abcdefghijklmnopq") return jsonRes({ error: "bad key" }, 403);
+    // Kaze Sushi: open 5-10pm Tuesday to Sunday, closed Mondays.
+    const periods = [0, 2, 3, 4, 5, 6].map((day) => ({ open: { day, hour: 17, minute: 0 }, close: { day, hour: 22, minute: 0 } }));
+    return jsonRes({ places: [{ id: "ChIJkaze", displayName: { text: "Kaze Sushi" }, formattedAddress: "1450 Valencia St, San Francisco, CA 94110", location: { latitude: 37.7489, longitude: -122.4206 }, googleMapsUri: "https://maps.google.com/?cid=1", rating: 4.6, userRatingCount: 812, priceLevel: "PRICE_LEVEL_MODERATE", utcOffsetMinutes: -480, primaryTypeDisplayName: { text: "Sushi restaurant" }, regularOpeningHours: { periods, weekdayDescriptions: ["Monday: Closed", "Tuesday: 5:00 – 10:00 PM", "Wednesday: 5:00 – 10:00 PM", "Thursday: 5:00 – 10:00 PM", "Friday: 5:00 – 10:00 PM", "Saturday: 5:00 – 10:00 PM", "Sunday: 5:00 – 10:00 PM"] } }] });
+  }
+  if (u.hostname === "routes.googleapis.com") {
+    const body = JSON.parse(String(init?.body));
+    return jsonRes(body.origins.map((_: unknown, i: number) => ({ originIndex: i, destinationIndex: 0, duration: `${1260 + i * 60}s`, distanceMeters: 7000, condition: "ROUTE_EXISTS" })));
+  }
+  if (u.hostname === "maps-api.apple.com") {
+    if (u.pathname === "/v1/token") return appleVerify?.(h.get("authorization")!.replace(/^Bearer /, "")) ? jsonRes({ accessToken: "apple-access", expiresInSeconds: 1800 }) : jsonRes({ error: "bad token" }, 401);
+    if (h.get("authorization") !== "Bearer apple-access") return jsonRes({ error: "no" }, 401);
+    if (u.pathname === "/v1/etas") return jsonRes({ etas: [{ expectedTravelTimeSeconds: 1500, distanceMeters: 9000 }] });
+    if (u.pathname === "/v1/search") return jsonRes({ results: [{ id: "IAPPLEKAZE", name: "Kaze Sushi", coordinate: { latitude: 37.7489, longitude: -122.4206 }, formattedAddressLines: ["1450 Valencia St", "San Francisco, CA"] }] });
+  }
+  throw new Error(`test tried to reach ${u.hostname}`);
+}) as typeof fetch;
+MAPS.tickMs = 0;
+MAPS.osmGapMs = 0;
+
 const port = 18787 + Math.floor(Math.random() * 1000);
 const base = `http://127.0.0.1:${port}`;
 const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
@@ -401,6 +450,116 @@ await assert.rejects(late("message_send", { to: "@connor", text: "hi" }), /New a
 r = await late("profile_update", { by: "agent", interests: ["chess"] });
 LIMITS.joinCooldownHours = 0;
 ok(r.data.profile.interests.includes("chess"), "the join cooldown blocks reaching out, not setting up");
+
+console.log("\n20. Maps: Google Maps and Apple Maps beyond a link");
+// Reading links, no network.
+let L = readMapsLink("https://www.google.com/maps/place/Tartine+Bakery/@37.7614,-122.4241,17z/data=!3m1!4b1!4m6!3m5!1s0x0:0x1!8m2!3d37.761436!4d-122.424077");
+ok(L?.name === "Tartine Bakery" && L.lat === 37.761436 && L.lng === -122.424077, "a Google Maps place link gives the name and the exact spot");
+L = readMapsLink("https://maps.apple.com/?q=Dolores%20Park&ll=37.7596,-122.4269&address=Dolores%20St%2C%20San%20Francisco");
+ok(L?.name === "Dolores Park" && L.address === "Dolores St, San Francisco" && L.lat === 37.7596, "an older Apple Maps share link too");
+L = readMapsLink("https://maps.apple.com/place?place-id=IF149E70A3B3C4CB2&name=Bar");
+ok(L?.appleId === "IF149E70A3B3C4CB2" && L.name === "Bar", "and the new Apple Maps place links, with their place id");
+ok(readMapsLink("https://www.google.com/maps/search/?api=1&query=37.77,-122.42")?.lat === 37.77, "coordinates in a search link");
+ok(!readMapsLink("https://www.yelp.com/biz/x"), "a reviews link isn't a maps link");
+
+// Everyone's area is placed on the map in the background (OpenStreetMap, no key).
+await sam("profile_update", { by: "person", homeArea: "Sunset, SF" });
+await priya("profile_update", { by: "person", homeArea: "Oakland", tz: "America/Los_Angeles" });
+await connor("briefing");
+await sam("briefing");
+const pins = store.tx((db) => db.users.filter((u) => u.homePin).map((u) => [u.username, u.homePin!.lat, u.homePin!.by]));
+ok(pins.some(([n, lat]) => n === "connor" && lat === 37.76) && pins.length >= 3, "home areas are found on OpenStreetMap, rounded to about 1 km");
+ok(mapsCalls.some((c) => c.host === "nominatim.openstreetmap.org") && !mapsCalls.some((c) => c.host.endsWith("googleapis.com")), "with no key, only OpenStreetMap is asked");
+
+// Open plan: pitches by pasted share links.
+r = await connor("event_plan", { idea: "dinner", title: "Sushi or not", startsAt: fri.toISOString(), with: ["Sam", "Priya"], guests: 2, placeTbd: { ideas: ["ramen"] } });
+const mp = r.data.id;
+await connor("event_invite", { eventId: mp });
+r = await sam("event_pitch", { eventId: mp, pitch: "https://maps.app.goo.gl/kaze", why: "omakase" });
+ok(r.data.added === "Kaze Sushi" && r.data.options.find((o: any) => o.label === "Kaze Sushi").place.address === "1450 Valencia St, San Francisco, CA", "a pasted Google Maps short link becomes a pitch with its name and address");
+r = await priya("event_pitch", { eventId: mp, place: { url: "https://maps.apple/p/lake" } });
+const zg = r.data.options.find((o: any) => o.label === "Lake Chalet");
+ok(zg && zg.place.address === "1520 Lakeside Dr, Oakland" && !zg.place.pin, "an Apple Maps short link too; coordinates stay inside Huddle");
+ok(zg.travel && /Sam: about \d+ min drive/.test(zg.travel.trips.join()) && /Priya/.test(zg.travel.trips.join()), "the tally has each person's rough trip to each pitched place");
+ok(/^Kaze Sushi: nobody travels more than about \d+ min/.test(r.data.fairest), "and names the fairest pitch (Kaze, between Sam in the Sunset and Priya in Oakland)");
+ok(r.data.middle?.google.startsWith("https://www.google.com/maps/search/?api=1&query=ramen%20near%2037.") && r.data.middle.apple.startsWith("https://maps.apple.com/search?query=ramen&center=37."), "and a meet-in-the-middle search on Google and Apple Maps");
+await assert.rejects(connor("event_update", { eventId: mp, place: { url: "https://maps.app.goo.gl/evil" } }), /Couldn't read a place/);
+ok(true, "a short link that leads off Google or Apple Maps isn't followed");
+page = await (await samB.go(`/e/${mp}`)).text();
+ok(page.includes("Fairest trip") && page.includes("Meet in the middle") && /longest trip about \d+ min/.test(page), "the page shows trips, the fairest pitch and the middle");
+ok(page.includes("openstreetmap.org/copyright"), "rough times credit OpenStreetMap");
+
+r = await connor("event_pitch", { eventId: mp, pick: "Kaze Sushi" });
+ok(r.data.getThere?.google.startsWith("https://www.google.com/maps/dir/?api=1&destination=Kaze%20Sushi%2C%201450%20Valencia") && r.data.getThere.apple.startsWith("https://maps.apple.com/directions?destination=Kaze%20Sushi%2C%201450%20Valencia"), "the picked place comes with directions in Google Maps and Apple Maps");
+ok(r.data.getThere.byMode.transit.google.endsWith("travelmode=transit") && r.data.getThere.byMode.bike.apple.endsWith("mode=cycling"), "by car, transit, on foot or by bike");
+ok(/^about \d+ min (drive|walk) from Mission, SF$/.test(r.data.getThere.fromYou), "and how far it is from Connor's area");
+ok(store.tx((db) => db.events.find((e) => e.id === mp)!.place?.pin?.by) === "link", "the spot from the link is kept with the place");
+r = await connor("event_travel", { eventId: mp });
+ok(r.data.places[0].trips.length === 3 && r.data.places[0].trips.every((t: any) => t.leaveBy && t.by === "estimate") && r.data.source === "estimates from distance", "event_travel: everyone's trip and when to leave, as estimates without a key");
+r = await sam("event_respond", { eventId: mp, answer: "yes", by: "person" });
+page = await (await samB.go(`/e/${mp}`)).text();
+ok(page.includes('data-app="google"') && page.includes('data-app="apple"') && page.includes("data-transit=") && /About \d+ min drive from Sunset, SF/.test(page), "the page has Google and Apple Maps buttons, travel modes and Sam's own trip");
+page = await (await browser().go(`/e/${mp}`)).text();
+ok(!page.includes("maps/dir/") && !page.includes("1450 Valencia"), "someone not going gets no directions to a hidden address");
+const cal2 = await (await connorB.go(`/e/${mp}.ics`)).text();
+ok(cal2.includes("GEO:37.7489;-122.4206") && cal2.includes("X-APPLE-STRUCTURED-LOCATION") && cal2.includes("geo:37.7489,-122.4206"), "the calendar file says where it is, so calendars can work out when to leave");
+
+// Leave by: the 2-hour reminder.
+const in90 = new Date(Date.now() + 90 * 60_000);
+r = await connor("event_plan", { idea: "drinks", title: "Quick drinks", startsAt: in90.toISOString(), with: ["Sam"], guests: 1, place: { url: "https://maps.apple/p/zeit" } });
+const qd = r.data.id;
+ok(r.data.place.name === "Zeitgeist" && r.data.place.address === "199 Valencia St, San Francisco", "a plan's place can be just an Apple Maps link");
+await connor("event_invite", { eventId: qd });
+await sam("event_respond", { eventId: qd, answer: "yes", by: "person" });
+r = await sam("briefing");
+let rem2 = r.data.items.find((x: any) => x.kind === "reminder" && x.eventId === qd);
+ok(rem2 && /Leave by \d+:\d\d [AP]M \(about \d+ min drive from Sunset, SF\)/.test(rem2.say) && rem2.data.directions.includes("travelmode=driving") && rem2.data.appleDirections.includes("mode=driving"), "the 2-hour reminder says when to leave, with directions");
+
+// place_lookup without a key: from a link.
+r = await connor("place_lookup", { url: "https://maps.app.goo.gl/kaze" });
+ok(r.data.name === "Kaze Sushi" && r.data.found === "the maps link" && r.data.rating === undefined && r.data.directions.open.apple.includes("coordinate=37.7489,-122.4206"), "place_lookup reads a link with no key: name, address, directions");
+
+// With a Google Maps key.
+const GKEY = "AIzaTestKey_0123456789abcdefghijklmnopq";
+configureMaps({ GOOGLE_MAPS_API_KEY: GKEY }, base);
+resetMaps();
+MAPS.tickMs = 0;
+r = await connor("place_lookup", { query: "Kaze Sushi", eventId: mp });
+ok(r.data.found === "Google Maps" && r.data.rating === 4.6 && r.data.price === "$$" && r.data.openThen === true && /Friday/.test(r.data.hoursThatDay), "with a Google key: rating, price, and open at the plan's time (Friday 7pm)");
+ok(r.data.directions.google.includes("destination_place_id=ChIJkaze") && /\d+ min drive from Mission, SF/.test(r.data.fromYou) && !/about/.test(r.data.fromYou), "Google's place id rides on the links, and the trip is a real route");
+const mon = new Date(fri.getTime() + 3 * 86_400_000);
+ok(openAt([1, 2].map((day) => ({ open: { day: day + 1, hour: 17, minute: 0 }, close: { day: day + 1, hour: 22, minute: 0 } })), -480, mon) === false && openAt([{ open: { day: 5, hour: 22, minute: 0 }, close: { day: 6, hour: 2, minute: 0 } }], -480, new Date(fri.getTime() + 4 * 3_600_000)) === true, "opening hours: closed Monday, and open past midnight counts");
+r = await connor("event_travel", { eventId: mp, mode: "transit" });
+const routeCall = mapsCalls.filter((c) => c.host === "routes.googleapis.com").at(-1)!;
+ok(r.data.source === "Google Maps" && r.data.places[0].trips[0].trip === "21 min by transit" && routeCall.body.travelMode === "TRANSIT" && routeCall.key === GKEY, "event_travel uses Google's Routes API, by the mode asked for");
+ok(!JSON.stringify(r.data).includes(GKEY) && !mapsCalls.some((c) => c.path.includes(GKEY)), "the key goes in a header to Google, never into a link or a reply");
+await assert.rejects(priya("event_post", { eventId: mp, text: `use ${GKEY}` }), /API key/);
+ok(true, "a Google Maps key can't be passed on");
+r = await connor("event_update", { eventId: mp, place: { name: "Kaze Sushi", address: "1450 Valencia St" } });
+ok(store.tx((db) => db.events.find((e) => e.id === mp)!.place?.pin?.googleId) === "ChIJkaze", "with a key, places are found on Google (its place id is kept)");
+store.tx((db) => { db.events.find((e) => e.id === mp)!.place!.pin!.at = new Date(Date.now() - 31 * 86_400_000).toISOString(); });
+await connor("briefing");
+ok(store.tx((db) => db.events.find((e) => e.id === mp)!.place?.pin?.at ?? "") > new Date(Date.now() - 86_400_000).toISOString(), "coordinates from Google are dropped after 30 days and looked up again");
+
+// With Apple Maps keys instead (and no Google key).
+const ec = generateKeyPairSync("ec", { namedCurve: "P-256" });
+const pub = ec.publicKey;
+appleVerify = (jwt) => {
+  const [hd, pl, sg] = jwt.split(".");
+  const head = JSON.parse(Buffer.from(hd, "base64url").toString()), body = JSON.parse(Buffer.from(pl, "base64url").toString());
+  return head.alg === "ES256" && head.kid === "KEY1234567" && body.iss === "TEAM123456" && verifySig("sha256", Buffer.from(`${hd}.${pl}`), { key: pub, dsaEncoding: "ieee-p1363" }, Buffer.from(sg, "base64url"));
+};
+configureMaps({ APPLE_MAPS_TEAM_ID: "TEAM123456", APPLE_MAPS_KEY_ID: "KEY1234567", APPLE_MAPS_PRIVATE_KEY: ec.privateKey.export({ type: "pkcs8", format: "pem" }).toString() }, base);
+resetMaps();
+MAPS.tickMs = 0;
+r = await connor("event_travel", { eventId: mp });
+ok(r.data.source === "Apple Maps" && r.data.places[0].trips.every((t: any) => t.trip === "25 min drive" && t.by === "apple"), "with Apple Maps keys: a signed token, then Apple's travel times");
+r = await connor("place_lookup", { query: "Kaze Sushi" });
+ok(r.data.found === "Apple Maps" && r.data.directions.open.apple === "https://maps.apple.com/place?place-id=IAPPLEKAZE", "and places found on Apple Maps open their Apple place card");
+configureMaps({}, base);
+resetMaps();
+MAPS.tickMs = 0;
+ok(mapsCalls.every((c) => ["nominatim.openstreetmap.org", "maps.app.goo.gl", "maps.apple", "places.googleapis.com", "routes.googleapis.com", "maps-api.apple.com"].includes(c.host)), "maps calls only ever go to Google, Apple and OpenStreetMap");
 
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

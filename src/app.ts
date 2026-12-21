@@ -13,6 +13,7 @@ import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, l
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
+import { configureMaps, looksLikeMapsLink, mapsTick, originOf, pinFresh, resolvePlace, type PlaceIn } from "./maps.js";
 import { ICONS } from "./icons.js";
 import type { Png } from "./render.js";
 
@@ -23,6 +24,8 @@ export interface AppOptions {
   publicUrl?: string;
   /** Beta limits from the environment: FRIEND_CAP, JOIN_COOLDOWN_HOURS, CODE_USES. */
   limits?: Record<string, unknown>;
+  /** Maps keys from the environment: GOOGLE_MAPS_API_KEY, APPLE_MAPS_TEAM_ID / _KEY_ID / _PRIVATE_KEY, MAPS_GEOCODER. Defaults to limits. */
+  maps?: Record<string, unknown>;
 }
 export type Handler = (req: Request, info?: { ip?: string }) => Promise<Response>;
 
@@ -78,6 +81,7 @@ function limited(key: string, perMinute: number) {
 
 export function makeApp(opts: AppOptions): Handler {
   configure(opts.limits ?? {}, opts.publicUrl);
+  configureMaps(opts.maps ?? opts.limits ?? {}, opts.publicUrl);
   const { store, png } = opts;
   const pngCache = new Map<string, Uint8Array>();
   const cachedPng = async (key: string, svg: () => string, width: number) => {
@@ -143,6 +147,17 @@ export function makeApp(opts: AppOptions): Handler {
       const type = sniff(b) ?? (() => { throw new HttpError(415, "That isn't a photo Huddle can show (JPEG, PNG, GIF or WebP)."); })();
       return { type, bytes: b };
     }
+    /** The host form's place, with a pasted Google/Apple Maps link read and the place found on the map. */
+    const webPlace = async (f: Record<string, string>) => {
+      if (!f.placeName?.trim() && !f.address?.trim() && !f.placeUrl?.trim()) return undefined;
+      const o = store.tx((db) => {
+        const me = userBySession(db, jar.hs);
+        return me && { near: originOf(me), area: me.homeArea };
+      });
+      const p = await resolvePlace<PlaceIn>({ name: f.placeName ?? "", address: f.address || undefined, url: f.placeUrl || undefined }, { area: o?.area, near: o?.near });
+      if (f.placeUrl?.trim() && !p?.name?.trim()) throw new UserError("Couldn't read a place from that maps link. Add the place's name too.");
+      return p && { ...p, name: p.name ?? "" };
+    };
     const uploaded = () => (req.headers.get("x-huddle-js") ? withCookies(json({ ok: true })) : undefined);
 
     try {
@@ -150,6 +165,9 @@ export function makeApp(opts: AppOptions): Handler {
       if (path === "/health") return text("ok");
       if (path === "/app.js") return text(CLIENT_JS, 200, "text/javascript; charset=utf-8", { "cache-control": "public, max-age=300" });
       if (path === "/robots.txt") return text("User-agent: *\nDisallow: /e/\nDisallow: /c/\nDisallow: /@\nDisallow: /i/\n", 200, "text/plain", { "cache-control": "public, max-age=3600" });
+
+      // Maps housekeeping for pages (the MCP tools run it themselves): throttled, never fails.
+      if (!path.startsWith("/mcp") && !path.startsWith("/b/")) await mapsTick(store);
 
       let m: RegExpMatchArray | null;
       if (path === "/mcp" || (m = path.match(/^\/mcp\/u\/([\w-]{20,64})$/))) {
@@ -211,6 +229,10 @@ export function makeApp(opts: AppOptions): Handler {
             `DTEND:${icsDate(ev.endsAt ?? new Date(+new Date(ev.startsAt) + 2 * 3_600_000).toISOString())}`,
             `SUMMARY:${ics(ev.title)}`,
             place && !ev.placeTbd ? `LOCATION:${ics([place.name, place.address].filter(Boolean).join(", "))}` : join ? `LOCATION:${ics(join)}` : "",
+            // Where it is on the map: calendars show the map, and Apple Calendar works out travel time and "time to leave".
+            ...(place && !ev.placeTbd && !place.hidden && pinFresh(ev.place?.pin)
+              ? [`GEO:${ev.place!.pin!.lat};${ev.place!.pin!.lng}`, `X-APPLE-STRUCTURED-LOCATION;VALUE=URI;X-ADDRESS="${(place.address ?? place.name).replace(/["\r\n]/g, " ")}";X-APPLE-RADIUS=70;X-TITLE="${place.name.replace(/["\r\n]/g, " ")}":geo:${ev.place!.pin!.lat},${ev.place!.pin!.lng}`]
+              : []),
             `DESCRIPTION:${ics([join ? `Join on ${callLabel(ev.call!)}: ${join}${ev.call!.how ? ` (${ev.call!.how})` : ""}` : "", url(`/e/${ev.id}`)].filter(Boolean).join("\n"))}`, `URL:${url(`/e/${ev.id}`)}`, ev.status === "cancelled" ? "STATUS:CANCELLED" : "",
             "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${ics(ev.title)}`, `TRIGGER:-PT${ev.call ? 15 : 60}M`, "END:VALARM",
             "END:VEVENT", "END:VCALENDAR",
@@ -387,8 +409,10 @@ export function makeApp(opts: AppOptions): Handler {
           }
           const f = await form();
           try {
+            const place = await webPlace(f);
             const evId = tx((db, me) => {
               const s = settingsFrom(f, true);
+              if (place) s.place = place;
               const copy = u.searchParams.get("copy") ?? undefined;
               const { ev } = planEvent(db, me!, { idea: f.title ?? "", ...s, startsAt: f.startsAtIso || undefined, endsAt: f.endsAtIso || undefined, copyFrom: copy, guests: s.capacity ?? 8, capacity: s.capacity ?? 500 });
               if (f.tz && validTz(f.tz)) ev.tz = f.tz;
@@ -468,9 +492,13 @@ export function makeApp(opts: AppOptions): Handler {
           }
           const f = await form();
           try {
+            const place = await webPlace(f);
             tx((db, me) => {
               if (!me) throw new UserError("Sign in first.");
               const s = settingsFrom(f, false);
+              const was = db.events.find((x) => x.id === evId)?.place;
+              // Same place as before: keep where it is on the map.
+              if (place) s.place = was && was.name === place.name && was.address === place.address && was.url === place.url ? { ...place, pin: place.pin ?? was.pin } : place;
               updateEvent(db, me, evId, { ...s, startsAt: f.startsAtIso || undefined, endsAt: f.endsAtIso || undefined, capacity: s.capacity ?? null }, url);
             });
           } catch (e) {
@@ -542,6 +570,8 @@ export function makeApp(opts: AppOptions): Handler {
             const said: Record<string, string> = { yes: "You're going!", maybe: "Marked as maybe.", no: "Got it. The host knows you can't make it.", waitlist: "It's full, so you're on the waitlist. You'll move up if a spot opens.", requested: "Sent. The host will approve you soon." };
             return back(said[out.status] ?? "Saved.");
           }
+          const linkPlace = action === "pitch" && looksLikeMapsLink(f.pitch) ? await resolvePlace({ name: "", url: f.pitch }) : undefined;
+          if (linkPlace && !linkPlace.name) return back("Couldn't read a place from that link. Pitch it by name.", "#polls");
           const out = tx((db, me): string | undefined => {
             const ev = db.events.find((e) => e.id === evId)!;
             const w = whoFor(db, ev, me, jar);
@@ -569,7 +599,7 @@ export function makeApp(opts: AppOptions): Handler {
                 const me = w.user ?? fail401();
                 canReachOut(me);
                 noSecrets(db, f.pitch ?? "");
-                pitch(db, ev, me, { pollId: f.poll, pitch: f.pitch, veto: f.veto ? [f.veto] : undefined }, url);
+                pitch(db, ev, me, { pollId: f.poll, pitch: linkPlace ? undefined : f.pitch, place: linkPlace, veto: f.veto ? [f.veto] : undefined }, url);
                 return "#polls";
               }
               case "poll":
@@ -653,7 +683,7 @@ function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isN
     title: f.title,
     emoji: f.emoji ?? "",
     theme: (f.theme as Settings["theme"]) || undefined,
-    place: { name: f.placeName ?? "", address: f.address || undefined },
+    place: { name: f.placeName ?? "", address: f.address || undefined, url: f.placeUrl || undefined },
     hideAddress: !!f.hideAddress,
     description: f.description ?? "",
     capacity: num(f.capacity),
@@ -676,7 +706,7 @@ function formEvent(f: Record<string, string>): Partial<EventRec> {
     title: f.title,
     emoji: f.emoji,
     theme: f.theme as EventRec["theme"],
-    place: f.placeName ? { name: f.placeName, address: f.address } : undefined,
+    place: f.placeName || f.placeUrl ? { name: f.placeName ?? "", address: f.address, url: f.placeUrl } : undefined,
     description: f.description,
     dressCode: f.dressCode,
     startsAt: f.startsAtIso || undefined,

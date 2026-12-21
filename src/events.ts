@@ -4,9 +4,10 @@
 // RSVP (unless it's invite-only), with +1s, questions, a capacity and waitlist, and the host's
 // approval if they want it. Huddle never books or pays for anything: it hands the host's agent a
 // booking checklist to do with its own apps, and the agent asks its human first.
-import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Post, type RSVP, type Theme, type User } from "./store.js";
+import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Pin, type Post, type RSVP, type Theme, type User } from "./store.js";
 import { areFriends, DAYS, dayIdx, DEFAULT_TZ, findFriend, firstName, friendship, friendIds, iso, norm, queue, suggest, tzOf, userById } from "./social.js";
 import { safeUrl } from "./guard.js";
+import { gettingThere, keepPin, leaveBy } from "./maps.js";
 import { callLabel, callView, makeCall, openWhere, resolveDecider, sweepWhere, syncCallBooking, tally, timeFor, wherePoll, type CallInput, type WhereInput } from "./online.js";
 
 const HOUR = 3_600_000;
@@ -116,7 +117,7 @@ export interface Settings {
   emoji?: string;
   theme?: Theme;
   area?: string;
-  place?: { name: string; address?: string; url?: string };
+  place?: { name: string; address?: string; url?: string; pin?: Pin };
   hideAddress?: boolean;
   budgetPerPerson?: number;
   guests?: number;
@@ -146,7 +147,7 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.emoji !== undefined) ev.emoji = [...p.emoji.trim()].slice(0, 2).join("") || undefined;
   if (p.theme) ev.theme = THEMES.includes(p.theme) ? p.theme : fail(`Themes: ${THEMES.join(", ")}.`);
   if (p.area !== undefined) ev.area = p.area.trim().slice(0, 80) || undefined;
-  if (p.place) ev.place = p.place.name.trim() ? { name: p.place.name.trim().slice(0, 80), address: p.place.address?.trim().slice(0, 160) || undefined, url: safeUrl(p.place.url, ["place"], "place link") } : undefined;
+  if (p.place) ev.place = p.place.name.trim() ? { name: p.place.name.trim().slice(0, 80), address: p.place.address?.trim().slice(0, 160) || undefined, url: safeUrl(p.place.url, ["place"], "place link"), pin: keepPin(p.place.pin) } : undefined;
   if (p.hideAddress !== undefined) ev.hideAddress = p.hideAddress;
   if (p.budgetPerPerson !== undefined) ev.budgetPerPerson = p.budgetPerPerson || undefined;
   if (p.guests !== undefined) ev.target = Math.min(Math.max(Math.round(p.guests), 1), 500);
@@ -585,6 +586,14 @@ export function placeFor(ev: EventRec, canSeeAddress: boolean): { name: string; 
   return canSeeAddress || !ev.hideAddress ? ev.place : { name: ev.place.name, hidden: ev.place.address ? "Address shown once you're going" : undefined };
 }
 
+/** placeFor without the map pin: what agents and pages are shown. */
+export function placeView(ev: EventRec, canSeeAddress: boolean) {
+  const p = placeFor(ev, canSeeAddress);
+  if (!p || !("pin" in p)) return p;
+  const { pin: _, ...rest } = p as { pin?: Pin } & typeof p;
+  return rest;
+}
+
 /** Lazy clock: runs on every request instead of a cron. Expires slow invites (and backfills), closes RSVPs, sends reminders, and marks events done. */
 export function sweep(db: DB, url: PublicUrl) {
   sweepWhere(db, url);
@@ -622,6 +631,7 @@ export function sweep(db: DB, url: PublicUrl) {
         const mine = ev.bring.filter((b) => b.by === `u:${uid}`).map((b) => b.what);
         const when = key === "15m" ? "starts in 15 minutes" : key === "2h" ? `starts at ${fmtTime(ev.startsAt, tz)}${tz !== ev.tz ? " your time" : ""}` : `is tomorrow, ${timeFor(ev, ev.startsAt, u)}`;
         const fixMe = isHost(ev, uid) && call && !call.url ? ` The ${callLabel(call)} link still isn't set; want me to make it now?` : "";
+        const go = key === "2h" ? leaveBy(ev, u, tz) : undefined;
         queue(db, {
           userId: uid,
           key: `remind:${ev.id}:${key}`,
@@ -629,9 +639,9 @@ export function sweep(db: DB, url: PublicUrl) {
           urgent: key !== "24h",
           title: `${key === "24h" ? "Tomorrow" : key === "2h" ? "Soon" : "Starting"}: ${ev.title}`,
           text: `${whenWhere(ev, u)}${ev.place?.address ? `, ${ev.place.address}` : ""}. ${n} going.${join}`,
-          say: `${key === "24h" ? "Reminder" : "Heads up"}: ${ev.title} ${when}${ev.place ? ` at ${ev.place.name}` : ""}${ev.place?.address ? ` (${ev.place.address})` : ""}. ${n} going.${join}${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}${fixMe}`,
+          say: `${key === "24h" ? "Reminder" : "Heads up"}: ${ev.title} ${when}${ev.place ? ` at ${ev.place.name}` : ""}${ev.place?.address ? ` (${ev.place.address})` : ""}. ${n} going.${go ? ` ${go.line}` : ""}${join}${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}${fixMe}`,
           eventId: ev.id,
-          data: { page: url(g ? `/i/${g.token}` : `/e/${ev.id}`), ...(call?.url ? { join: call.url } : {}) },
+          data: { page: url(g ? `/i/${g.token}` : `/e/${ev.id}`), ...(call?.url ? { join: call.url } : {}), ...(go ? { leaveBy: go.time, directions: go.directions, appleDirections: go.appleDirections } : {}) },
         });
       }
     };
@@ -763,7 +773,8 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     hostTime: !ev.dateTbd && me.tz && me.tz !== ev.tz ? `${fmt(ev.startsAt, ev.tz)} for the host (${ev.tz})` : undefined,
     startsAt: ev.startsAt,
     endsAt: ev.endsAt,
-    place: ev.placeTbd ? undefined : placeFor(ev, amHost || mine?.status === "yes"),
+    place: ev.placeTbd ? undefined : placeView(ev, amHost || mine?.status === "yes"),
+    getThere: ev.placeTbd ? undefined : gettingThere(placeFor(ev, amHost || mine?.status === "yes"), me),
     online: callView(ev, amHost || mine?.status === "yes" || mine?.status === "maybe"),
     where: ev.polls.filter((p) => p.kind === "where").slice(-1).map((p) => tally(db, ev, p, me))[0],
     description: ev.description,

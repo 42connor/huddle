@@ -11,6 +11,7 @@ import { briefing, profileGaps } from "./brief.js";
 import { canReachOut, cleanArgs, messageBudget, noSecrets, strings } from "./guard.js";
 import { CALL_PLATFORMS } from "./store.js";
 import { cleanRooms, pickWhere, pitch, tally, wherePoll } from "./online.js";
+import { estimate, liveProvider, liveTrips, looksLikeMapsLink, lookup, mapsTick, originOf, pinFresh, resolvePlace, tripWords, MODES, type PlaceIn } from "./maps.js";
 import { connectCardSvg } from "./card.js";
 import type { Png } from "./render.js";
 
@@ -27,6 +28,8 @@ Hosting: when your person wants to throw something, \`event_plan\` it (it picks 
 Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. Everyone going gets reminders with what it is, when in their own time zone, and how to join.
 
 Open plans: when your person doesn't know where yet ("who wants to grab food tonight?"), \`event_plan\` with \`placeTbd\` and invite. Friends' agents pitch spots or cravings with \`event_pitch\` (use your maps and reviews tools for real places and links), vote and veto; the vote, the host or a named friend settles it. When it's your person's call, the tally's crew (food, favourite spots, rough area) helps you find a place that suits everyone. When they already know the plan, just set the place.
+
+Maps: a Google or Apple Maps link is enough for a place (\`url\`); Huddle reads the name and address from it. \`place_lookup\` finds a place from a name, address or link, with directions links (and rating, price and whether it's open then, when Huddle has a Google Maps key). \`event_travel\` says how long everyone takes to get there and when to leave; the tally also names the fairest pitch and a search around the middle of everyone. Event views carry \`getThere\` directions links, and the 2-hour reminder says when to leave.
 
 The page: \`event_post\` posts, replies and reacts on an event's activity wall; \`event_poll\` runs polls and votes; \`event_bring\` handles the bring list; \`event_guests\` lets hosts approve requests and check people in. Post only what your person actually said or asked you to.
 
@@ -68,6 +71,8 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       try {
         // Structural: every string an agent sends is cleaned before any code sees it (see guard.ts).
         const clean = cleanArgs(a ?? {});
+        // Maps housekeeping (missing pins, live times for reminders about to go out): throttled, never fails.
+        await mapsTick(store);
         args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
         return await run(clean);
       } catch (e) {
@@ -75,6 +80,19 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         throw e;
       }
     });
+  /** Read a pasted Google/Apple Maps link and find the place on the map, before it's saved. */
+  const placeIn = async <T extends PlaceIn>(p: T | undefined, eventId?: string): Promise<T | undefined> => {
+    if (!p) return p;
+    const hint = store.tx((db) => {
+      const ev = eventId ? db.events.find((e) => e.id === eventId) : undefined;
+      const host = userById(db, ev?.hostId ?? userId);
+      const o = originOf(host);
+      return { area: ev?.area ?? host.homeArea, near: o && { lat: o.lat, lng: o.lng } };
+    });
+    const out = await resolvePlace(p, hint);
+    if (!out?.name?.trim()) throw new UserError(p.url ? "Couldn't read a place from that link. Give the place's name too." : "Give the place's name.");
+    return out;
+  };
   const evById = (db: DB, eventId: string) => db.events.find((e) => e.id === eventId) ?? (() => { throw new UserError("No such event."); })();
 
   // ---------- briefing ----------
@@ -231,7 +249,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
   );
 
   // ---------- events ----------
-  const place = z.object({ name: z.string().max(80), address: z.string().max(160).optional(), url: z.string().max(300).optional() });
+  const place = z.object({ name: z.string().max(80).optional().describe("Can be left out when url is a Google or Apple Maps link: Huddle reads it from the link"), address: z.string().max(160).optional(), url: z.string().max(300).optional().describe("A maps or reviews link. A pasted Google or Apple Maps share link fills in the name, address and directions") });
   const chipIn = z.object({ amount: z.number().min(0).max(5000).optional(), note: z.string().max(140).optional(), venmo: z.string().max(40).optional(), cashapp: z.string().max(40).optional(), paypal: z.string().max(40).optional() });
   const settings = {
     title: z.string().max(80).optional(),
@@ -288,14 +306,16 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       placeTbd: where.optional(),
       ...settings,
     },
-    (a) =>
-      act((db, me) => {
+    async (a) => {
+      a.place = await placeIn(a.place);
+      return act((db, me) => {
         const { ev, ranked } = planEvent(db, me, a);
         if (a.bring?.length) addBring(ev, { user: me }, a.bring);
         const view = eventView(db, me, ev, url);
         const first = ev.shortlist.slice(0, ev.target).map((x) => userById(db, x).name.split(" ")[0]);
         return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. Send the invites?`);
-      }),
+      });
+    },
   );
 
   tool("event_invite", "Send the invites for a planned event (or ask more people). Friends' agents get them in their briefing; no or silence moves to the next person on the list automatically.", {
@@ -341,7 +361,10 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       placeTbd: where.optional().describe("Open 'where should we go' voting now"),
       ...settings,
     },
-    (a) => act((db, me) => ok(eventView(db, me, updateEvent(db, me, a.eventId, a, url), url), "Updated.")),
+    async (a) => {
+      a.place = await placeIn(a.place, a.eventId);
+      return act((db, me) => ok(eventView(db, me, updateEvent(db, me, a.eventId, a, url), url), "Updated."));
+    },
   );
 
   tool("events", "Your person's events: hosting, invited and going. Pass eventId for one (with its page, wall, polls and bring list).", { eventId: z.string().optional(), includePast: z.boolean().optional() }, ({ eventId, includePast }) =>
@@ -415,7 +438,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       }),
   );
 
-  const placeIdea = z.object({ name: z.string().max(80), address: z.string().max(160).optional(), url: z.string().max(300).optional().describe("Google/Apple Maps, Yelp, OpenTable, Resy… link"), rating: z.number().min(0).max(5).optional(), price: z.string().max(8).optional().describe("$, $$…"), cuisine: z.string().max(40).optional() });
+  const placeIdea = z.object({ name: z.string().max(80).optional().describe("Can be left out when url is a Google or Apple Maps link"), address: z.string().max(160).optional(), url: z.string().max(300).optional().describe("Google/Apple Maps, Yelp, OpenTable, Resy… link"), rating: z.number().min(0).max(5).optional(), price: z.string().max(8).optional().describe("$, $$…"), cuisine: z.string().max(40).optional() });
   tool(
     "event_pitch",
     "Where should we go? On a plan with the place open: pitch a spot or a craving for your person (up to three), vote for pitches, or veto ones they'd rather skip (votes and vetoes you pass replace your person's earlier ones). Returns the tally, with each person's food preferences, favourite spots and rough area. If your person decides (or hosts), pick a pitch, or give a new place that suits everyone.",
@@ -429,8 +452,12 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       pick: z.string().optional().describe("Decider or host only: settle it with this pitch (id or name)"),
       pickPlace: placeIdea.optional().describe("Decider or host only: settle it with a place not pitched yet"),
     },
-    (a) =>
-      act((db, me) => {
+    async (a) => {
+      // A pasted maps link as the pitch is a place.
+      if (looksLikeMapsLink(a.pitch) && !a.place) (a.place = { url: a.pitch }), (a.pitch = undefined);
+      a.place = await placeIn(a.place, a.eventId);
+      a.pickPlace = await placeIn(a.pickPlace, a.eventId);
+      return act((db, me) => {
         const ev = evById(db, a.eventId);
         if (a.pick || a.pickPlace) {
           const r = pickWhere(db, ev, me, { pick: a.pick, place: a.pickPlace }, url);
@@ -444,7 +471,82 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         canReachOut(me);
         const r = pitch(db, ev, me, a, url);
         return ok(r, r.added ? `Pitched ${r.added}.` : "Saved.");
-      }),
+      });
+    },
+  );
+
+  // ---------- maps ----------
+  const fmtAt = (d: Date, tz: string) => new Intl.DateTimeFormat("en-US", { timeZone: tz, hour: "numeric", minute: "2-digit" }).format(d);
+  tool(
+    "place_lookup",
+    "Find a place from a name, an address or a pasted Google or Apple Maps link: its address and directions links that open in Google Maps or Apple Maps (by car, transit, on foot or by bike). With eventId, it's checked against that plan: whether it's open then and how long your person takes to get there. Rating, price and opening hours come when Huddle has a Google Maps key.",
+    {
+      query: z.string().max(200).optional().describe("A name or address: 'Kaze Sushi', '199 Valencia St'"),
+      url: z.string().max(300).optional().describe("A Google or Apple Maps link, short or long"),
+      eventId: z.string().optional().describe("A plan to check it against (its time and area)"),
+    },
+    async (a) => {
+      if (!a.query && !a.url) throw new UserError("Give a name, an address or a maps link.");
+      const ctx = store.tx((db) => {
+        const me = userById(db, userId);
+        const ev = a.eventId ? evById(db, a.eventId) : undefined;
+        const o = originOf(me);
+        return { me, at: ev && !ev.dateTbd ? new Date(ev.startsAt) : undefined, area: ev?.area ?? me.homeArea, near: o && { lat: o.lat, lng: o.lng }, from: o, tz: me.tz ?? ev?.tz ?? "America/Los_Angeles" };
+      });
+      const r = await lookup({ query: a.query, url: a.url }, ctx);
+      if (!r) throw new UserError("Couldn't find that place. Try the full address or a maps link.");
+      let fromYou: string | undefined;
+      if (ctx.from && r.pin) {
+        const trip = (liveProvider() ? (await liveTrips([ctx.from], r.pin, "drive", ctx.at))[0] : undefined) ?? estimate(ctx.from, r.pin);
+        fromYou = `${tripWords(trip)} from ${ctx.from.from}`;
+      }
+      const { pin: _, ...place } = r;
+      const bits = [r.kind, r.price, r.rating !== undefined ? `★ ${r.rating}${r.ratings ? ` (${r.ratings})` : ""}` : "", r.openThen === false ? "closed then" : r.openThen ? "open then" : "", fromYou].filter(Boolean);
+      return ok({ ...place, fromYou, note: r.found === "Google Maps" ? "Rating, price and hours are from Google Maps, checked just now." : undefined }, `${r.name}${r.address ? `, ${r.address}` : ""}${bits.length ? ` (${bits.join(", ")})` : ""}.`);
+    },
+    true,
+  );
+
+  tool(
+    "event_travel",
+    "How long everyone takes to get there: to the plan's place, or to each pitch while where is still open. Per person, from the location they're sharing or their home area, with when to leave. Real routes with traffic when Huddle has a Google or Apple Maps key; otherwise rough estimates from distance.",
+    { eventId: z.string(), mode: z.enum(MODES as [string, ...string[]]).optional().describe("drive (default), transit, walk or bike") },
+    async (a) => {
+      const mode = (a.mode ?? "drive") as (typeof MODES)[number];
+      const d = store.tx((db) => {
+        const me = userById(db, userId);
+        const ev = evById(db, a.eventId);
+        const mine = ev.invites.find((i) => i.userId === me.id);
+        const host = ev.hostId === me.id || ev.cohosts.includes(me.id);
+        if (!host && (!mine || ["no", "declined", "expired"].includes(mine.status))) throw new UserError("Only people on this plan can see that.");
+        const poll = wherePoll(ev);
+        const ids = [ev.hostId, ...ev.cohosts, ...ev.invites.filter((i) => i.userId && ["yes", "maybe", "pending"].includes(i.status)).map((i) => i.userId!)];
+        const people = [...new Set(ids)].map((id) => userById(db, id)).map((u) => ({ name: u.name.split(" ")[0], tz: u.tz ?? ev.tz, o: originOf(u) }));
+        let targets: Array<{ label: string; pin: { lat: number; lng: number } }> = [];
+        if (poll) targets = poll.options.filter((o) => pinFresh(o.place?.pin)).map((o) => ({ label: o.label, pin: o.place!.pin! }));
+        else if (ev.place && pinFresh(ev.place.pin)) {
+          if (ev.hideAddress && !host && mine?.status !== "yes") throw new UserError("The place shows once your person is going.");
+          targets = [{ label: ev.place.name, pin: ev.place.pin }];
+        }
+        return { people, targets, start: ev.dateTbd ? undefined : new Date(ev.startsAt), myTz: me.tz ?? ev.tz, title: ev.title };
+      });
+      if (!d.targets.length) return ok({ places: [] }, "Huddle can't place it on the map yet: give the place an address or a Google or Apple Maps link.");
+      const go = d.people.filter((p) => p.o);
+      const places = [];
+      for (const t of d.targets) {
+        const live = liveProvider() ? await liveTrips(go.map((p) => p.o!), t.pin, mode, d.start) : [];
+        const trips = go.map((p, i) => {
+          const trip = live[i] ?? estimate(p.o!, t.pin, mode);
+          const leave = d.start ? fmtAt(new Date(+d.start - (trip.mins + 5) * 60_000), p.tz) : undefined;
+          return { name: p.name, from: p.o!.from, trip: tripWords(trip), mins: trip.mins, by: trip.by, leaveBy: leave };
+        });
+        places.push({ place: t.label, longest: trips.length ? Math.max(...trips.map((x) => x.mins)) : undefined, trips });
+      }
+      const fair = places.length > 1 ? [...places].filter((p) => p.longest !== undefined).sort((x, y) => x.longest! - y.longest!)[0] : undefined;
+      const unknown = d.people.filter((p) => !p.o).map((p) => p.name);
+      return ok({ places, fairest: fair?.place, noArea: unknown.length ? unknown : undefined, source: liveProvider() ? (liveProvider() === "google" ? "Google Maps" : "Apple Maps") : "estimates from distance" }, places.map((p) => `${p.place}: ${p.trips.map((t) => `${t.name} ${t.trip}`).join(", ") || "nobody's area is known yet"}`).join(". ") + (fair ? `. Fairest: ${fair.place}.` : "."));
+    },
+    true,
   );
 
   tool(

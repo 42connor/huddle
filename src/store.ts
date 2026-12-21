@@ -61,6 +61,8 @@ export interface User {
   job?: string;
   interests: string[];
   homeArea?: string;
+  /** The middle of homeArea (about 1 km), for travel times. `area` is the homeArea it was found for. */
+  homePin?: Pin & { area: string };
   availability?: string;
   /** Places they love: "Tartine", "Dolores Park". */
   spots: string[];
@@ -166,6 +168,21 @@ export interface Post {
   reactions: Record<string, Actor[]>;
 }
 
+/**
+ * Where a place is on the map, for directions and travel times. Never shown to anyone: people see
+ * minutes and links. Coordinates from a pasted link or OpenStreetMap are kept; ones from Google or
+ * Apple are dropped after 30 days (their terms) and looked up again when needed.
+ */
+export interface Pin {
+  lat: number;
+  lng: number;
+  by: "link" | "osm" | "google" | "apple";
+  at: string;
+  /** Google place id: may be kept indefinitely. */
+  googleId?: string;
+  appleId?: string;
+}
+
 /** A spot someone pitched: where it is and how people rate it. */
 export interface PlaceIdea {
   name: string;
@@ -175,6 +192,7 @@ export interface PlaceIdea {
   rating?: number;
   price?: string;
   cuisine?: string;
+  pin?: Pin;
 }
 
 export interface PollOption {
@@ -256,7 +274,7 @@ export interface EventRec {
   /** Set while a date poll is still open. */
   dateTbd?: boolean;
   area?: string;
-  place?: { name: string; address?: string; url?: string };
+  place?: { name: string; address?: string; url?: string; pin?: Pin };
   /** Set while people are still pitching where to go. */
   placeTbd?: boolean;
   /** Online or hybrid: the call or stream. */
