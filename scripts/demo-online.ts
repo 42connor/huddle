@@ -6,6 +6,7 @@ import { fileStore } from "../src/store-file.js";
 import { connect, createUser, liveCode, newSession } from "../src/social.js";
 import { planEvent, respond, sendInvites } from "../src/events.js";
 import { pitch } from "../src/online.js";
+import { addSongs } from "../src/fun.js";
 import { startNode } from "../src/node.js";
 
 const store = fileStore(mkdtempSync(join(tmpdir(), "huddle-demo-")));
@@ -33,8 +34,15 @@ const out = store.tx((db) => {
   Object.assign(z, { bio: "Just moved from Lagos, looking for people to dance with", job: "Product designer", homeArea: "Adelaide CBD", interests: ["house music", "bouldering", "film photography", "bowling"], prompts: [{ q: "Perfect Saturday", a: "Market, nap, then out till 3" }] });
   respond(db, m, wh.id, { answer: "yes", by: "person" }, url);
   respond(db, z, wh.id, { answer: "yes", by: "person", note: "Heard about it from the climbing gym!" }, url);
+  const zoo = planEvent(db, c, { idea: "party at the zoo", title: "Zoo party", startsAt: new Date(Date.now() + 20 * 3_600_000).toISOString(), place: { name: "Adelaide Zoo", address: "Frome Rd, Adelaide" }, with: ["Aiko", "Mateo"], guests: 2, privacy: { guests: "everyone" }, music: "feel-good party pop", luckyCohost: true }).ev;
+  sendInvites(db, c, zoo.id, url);
+  respond(db, a, zoo.id, { answer: "yes", by: "person" }, url);
+  respond(db, m, zoo.id, { answer: "yes", by: "person" }, url);
+  addSongs(db, zoo, { actor: `u:${c.id}`, name: c.name, host: true }, [{ title: "Walking on Sunshine", artist: "Katrina and the Waves" }, { title: "Dancing Queen", artist: "ABBA" }]);
+  addSongs(db, zoo, { actor: `u:${a.id}`, name: a.name, host: false, guest: zoo.invites.find((i) => i.userId === a.id) }, [{ title: "September", artist: "Earth, Wind & Fire" }, { title: "Dancing Queen", artist: "ABBA" }]);
+  const net = planEvent(db, c, { idea: "networking night", title: "Networking night", startsAt: new Date(Date.now() + 6 * 3_600_000).toISOString(), place: { name: "Rockefeller Hall" }, visibility: "link", approval: true, capacity: 120, privacy: { guests: "going" }, music: "classical", bookVenue: true }).ev;
   c.interests = ["bowling", "house music"];
-  return { beach: beach.id, warehouse: wh.id, login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
+  return { zoo: zoo.id, net: net.id, beach: beach.id, warehouse: wh.id, login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
 });
 await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
 console.log(JSON.stringify(out));

@@ -1,9 +1,15 @@
 // Join requests: the host decides each one, with more to go on as the event gets bigger,
 // and some spots stay open for new faces so a big event isn't only people who already know each other.
 // There is deliberately no rule-based approve or decline (by school, job, who someone knows): it's the host's call, one person at a time.
-import type { DB, EventRec, Invite } from "./store.js";
+import type { DB, EventRec, Invite, User } from "./store.js";
 import { areFriends, firstName, userById } from "./social.js";
 import { capOf, heads, hostIds } from "./events.js";
+import { sharedEvents } from "./met.js";
+
+const metAt = (db: DB, host: User, u: User) => {
+  const m = sharedEvents(db, host, u).slice(0, 2).map((x) => x.label);
+  return m.length ? m : undefined;
+};
 
 /** From this many spots, request cards carry the fuller profile and spots are held for new faces by default. */
 export const BIG = 15;
@@ -52,6 +58,8 @@ export function requestCard(db: DB, ev: EventRec, g: Invite, forAgent = true) {
     plusOnes: g.plusOnes || undefined,
     newFace: k.length === 0,
     knows: k.length ? k : undefined,
+    // Context only, never a filter; absent (not "none") when they haven't met, so new faces don't look worse.
+    metAt: u ? metAt(db, host, u) : undefined,
     answers: words && Object.keys(g.answers).length ? Object.fromEntries(Object.entries(g.answers).map(([id, v]) => [q.get(id) ?? id, v])) : undefined,
     note: words ? g.note : undefined,
     bio: u?.bio,
@@ -76,6 +84,7 @@ export function cardSay(db: DB, ev: EventRec, g: Invite) {
   return [
     `${c.name} wants to come to ${ev.title}${c.plusOnes ? ` (+${c.plusOnes})` : ""}.`,
     c.knows ? `Knows ${c.knows.join(", ")}.` : "A new face: doesn't know anyone there yet.",
+    c.metAt?.length ? `You were both at ${c.metAt[0]}.` : "",
     c.bio ? `"${c.bio}"` : "",
     "interests" in c && c.interests?.length ? `Into ${c.interests.slice(0, 4).join(", ")}${c.inCommon ? `; you both like ${c.inCommon[0]}` : ""}.` : "",
     `Let ${first} in?`,

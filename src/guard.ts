@@ -32,6 +32,9 @@ export const LIMITS = {
   postsPerEventHour: 30,
   /** Tag-along plans a person can tell all their friends about in a day. */
   broadcastsPerDay: 3,
+  /** Songs one person can add to one event's playlist, and songs on it in all. */
+  songsPerPerson: 10,
+  songsPerEvent: 150,
   /** Huddle's own host, so its links are allowed. */
   selfHost: "",
 };

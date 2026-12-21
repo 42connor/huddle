@@ -6,8 +6,9 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { buildServer, applyProfile } from "./server.js";
 import { CALL_PLATFORMS, hashToken, secret, UserError, type CallPlatform, type Blob, type DB, type EventRec, type Invite, type Store, type User } from "./store.js";
 import { ack, cleanList, connect, createUser, endSession, friendIds, liveCode, newSession, pending, rotateCode, userByCode, userById, userBySession, userByToken, validTz } from "./social.js";
+import { addSongs, drawStraws, removeSong, songsText, upSong } from "./fun.js";
 import { discover, fmt, isSettled, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
-import { addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
+import { actor, addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
 import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
 import { museInstallScript } from "./muse.js";
@@ -218,6 +219,17 @@ export function makeApp(opts: AppOptions): Handler {
       if ((m = path.match(/^\/muse\/([\w-]{20,64})\.sh$/))) {
         if (!store.tx((db) => userByToken(db, m![1]))) return text("Not found", 404);
         return text(museInstallScript(url(`/mcp/u/${m[1]}`)));
+      }
+      if ((m = path.match(/^\/e\/([\w-]+)\/songs\.txt$/))) {
+        // One "Title – Artist" a line, for any playlist importer. Hosts and people on the list.
+        const out = tx((db, me) => {
+          const ev = db.events.find((e) => e.id === m![1]);
+          if (!ev) return undefined;
+          const w = whoFor(db, ev, me, jar);
+          const g = w.guest ?? (w.user ? guestOf(ev, w.user.id) : undefined);
+          return isHost(ev, w.user?.id) || (g && ["yes", "maybe"].includes(g.status)) ? songsText(ev) : undefined;
+        });
+        return out ? text(out, 200, "text/plain; charset=utf-8", { "content-disposition": `inline; filename="${m[1]}-playlist.txt"` }) : text("Not found", 404);
       }
       if ((m = path.match(/^\/e\/([\w-]+)\.ics$/))) {
         const out = tx((db, me) => {
@@ -634,6 +646,23 @@ export function makeApp(opts: AppOptions): Handler {
               case "bring":
                 addBring(ev, w, [f.what ?? ""]);
                 return "#bring";
+              case "song": {
+                const raw = (f.song ?? "").trim();
+                const a = actor(ev, w);
+                addSongs(db, ev, { ...a, userId: w.user?.id }, [/^https:\/\//i.test(raw) ? { url: raw } : { title: raw }]);
+                return "#playlist";
+              }
+              case "upsong":
+                upSong(ev, actor(ev, w), f.song ?? "", f.up !== "0");
+                return "#playlist";
+              case "delsong":
+                removeSong(ev, actor(ev, w), f.song ?? "");
+                return "#playlist";
+              case "draw": {
+                const me = w.user ?? fail401();
+                drawStraws(db, ev, me, { for: f.for ?? "", options: (f.options ?? "").split(",").map((x) => x.trim()).filter(Boolean) }, url);
+                return "#activity";
+              }
               case "claim":
                 claimBring(ev, w, f.item ?? "", f.claim === "1");
                 return "#bring";
@@ -742,6 +771,9 @@ function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isN
     chipIn: chip.amount || chip.venmo || chip.cashapp || chip.paypal ? chip : isNew ? undefined : null,
     dressCode: f.dressCode ?? "",
     playlist: f.playlist ?? "",
+    music: f.music ?? "",
+    bookVenue: !!f.bookVenue,
+    luckyCohost: !!f.luckyCohost,
     online: (CALL_PLATFORMS as readonly string[]).includes(f.platform ?? "") ? { platform: f.platform as CallPlatform, url: f.callUrl || undefined, how: f.callHow || undefined } : isNew ? undefined : null,
   };
 }

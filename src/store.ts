@@ -119,6 +119,8 @@ export interface User {
   lastBriefingAt?: string;
   /** "Let people I've met at events see that we met." Unset means on (the beta default). Off hides it both ways. */
   metVisible?: boolean;
+  /** Friends your person calls their close friends, in their own words. Private: only they and their agent see it. */
+  closeFriends?: string[];
   tokenHash: string;
   connectCode: string;
   connectCodeExpiresAt: string;
@@ -173,8 +175,8 @@ export interface Invite {
 export interface Booking {
   id: string;
   what: string;
-  /** "now": the host's agent can do it right away (a hold, a calendar block). "after_rsvps": needs the headcount. */
-  when: "now" | "after_rsvps";
+  /** "now": the host's agent can do it right away (a hold, a calendar block). "after_rsvps": needs the headcount. "before_invites": the venue itself; no one is invited until it's booked. */
+  when: "now" | "after_rsvps" | "before_invites";
   status: "todo" | "booked" | "failed" | "skipped";
   /** True when it costs money or commits the host: the agent asks its human first. */
   needsApproval: boolean;
@@ -254,8 +256,10 @@ export interface Poll {
   /** where: anyone on the event can pitch a spot or a kind of food, vote and veto. */
   kind: "date" | "choice" | "where";
   multi: boolean;
-  /** For where polls: who settles it. "vote": the top pick wins at closesAt. "host": a host (or their agent) picks. Otherwise a user id. */
+  /** For where polls: who settles it. "vote": the top pick wins at closesAt. "host": a host (or their agent) picks. "random": Huddle picks a pitch at random at closesAt. "straws": at closesAt Huddle draws someone going, who picks. Otherwise a user id. */
   decide?: string;
+  /** Who drew the short straw (decide "straws"), once drawn. */
+  drawn?: string;
   closesAt?: string;
   options: PollOption[];
   votes: Record<string, Actor[]>; // optionId -> actors
@@ -296,6 +300,20 @@ export interface Question {
 export const THEMES = ["tomato", "lime", "cobalt", "pink", "night", "tangerine", "mint", "grape"] as const;
 export type Theme = (typeof THEMES)[number];
 
+export interface Song {
+  id: string;
+  title: string;
+  artist?: string;
+  /** A Spotify, Apple Music, YouTube Music, SoundCloud… link, when they pasted one. */
+  url?: string;
+  /** u:<userId> or g:<inviteId>. */
+  by: string;
+  name: string;
+  at: string;
+  /** Who upvoted it (same id style as `by`). */
+  ups: string[];
+}
+
 export interface EventRec {
   id: string;
   hostId: string;
@@ -323,6 +341,15 @@ export interface EventRec {
   newFaces?: number;
   /** When the friends were told (tag-along plans). */
   broadcastAt?: string;
+  /** Lucky co-host: the day before, Huddle draws someone going to co-host the night (fun powers, not host powers). */
+  luckyCohost?: boolean;
+  lucky?: { userId: string; at: string };
+  /** The place has to be booked or hired first: invites and link RSVPs wait until its booking is "booked". */
+  bookVenue?: boolean;
+  /** The playlist's vibe in words ("classical", "90s hip hop"): agents suggest songs that fit. */
+  music?: string;
+  /** Songs people going added, for the night's playlist. */
+  songs?: Song[];
   /** Online or hybrid: the call or stream. */
   call?: Call;
   /** Where it is: everyone sees the place and address (all), everyone sees the place but only people going get the address (name), or only people going see where (going). */

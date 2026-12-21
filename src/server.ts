@@ -3,10 +3,11 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { THEMES, UserError, type CallPlatform, type DB, type Store, type User } from "./store.js";
 import {
-  ack, cleanList, cleanUsername, connect, dayIdx, tzOf, validTz, findFriend, friendIds, friendView, iso, liveCode, newSession, rotateCode, sendMessage, shareLocation, suggest, unfriend, userById, DAYS,
+  ack, cleanList, cleanUsername, connect, dayIdx, tzOf, validTz, findFriend, friendIds, friendsNamed, friendView, iso, liveCode, newSession, rotateCode, sendMessage, shareLocation, suggest, unfriend, userById, DAYS,
 } from "./social.js";
-import { discover, eventView, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
-import { addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
+import { addSongs, drawStraws, removeSong, songsView, upSong } from "./fun.js";
+import { discover, eventView, seesGuestNames, venuePending, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
+import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
 import { requestSummary } from "./requests.js";
 import { answerConnect, askToConnect, metOn, peopleKnown } from "./met.js";
@@ -30,6 +31,10 @@ Hosting: when your person wants to throw something, \`event_plan\` it (it picks 
 Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account; Zoom and Meet once your person connects that account on their Huddle page, see \`profile_get\` huddleMakesLinksFor. Huddle makes it once the plan is set, meaning a fixed time, a place or call, and invites out, then moves or cancels it with the plan; reminders and the calendar file wait for that too), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. If your person keeps making Zoom or Meet plans and you have no tools for that, tell them they can connect it on their Huddle page (\`web_link\`). Everyone going gets reminders with what it is, when in their own time zone, and how to join.
 
 Sharing: plans are private to the people invited by default. When your person is just going somewhere and happy for anyone to come ("heading to Glenelg beach this arvo, see who's around"), use \`tagAlong\`: every friend hears about it once, nobody has to answer. \`visibility: "link"\` with \`approval\` lets anyone with the link ask to come. \`privacy\` sets who sees who's coming, where and the join link; open plans show everything, and for a private plan the plan's \`askPrivacy\` is a question to put to your person.
+
+Venues: if the place has to be booked or hired (a hall, a private room, a zoo or venue party package), plan it with \`bookVenue: true\`, book it first (with your person's OK if it costs money), and mark that booking 'booked' with \`event_update\` bookings. Invites and link RSVPs wait until then. "Invite my close friends" uses the list your person set with \`profile_update\` closeFriends; "all my friends" works too.
+
+Music and fun: \`music\` sets the playlist's vibe ("classical"); everyone going adds and upvotes songs with \`event_songs\`, each with links that open in Spotify, Apple Music or YouTube Music. Seed a few that fit the vibe when you plan it. \`event_draw\` draws straws or picks at random on the wall. A "where" vote can be settled with decide 'random' or 'straws', and \`luckyCohost\` has Huddle draw a co-host of the night the day before.
 
 Requests to join: each one is your person's call. Give them the request card (it says more about the person on bigger events, and flags new faces), and approve or decline with \`by: "person"\`. Don't turn their preferences into rules that let people in or keep them out by school, work, or who they already know; on bigger events some spots are held for new faces.
 
@@ -131,7 +136,7 @@ export function buildServer(ctx: {
 
   // ---------- profile ----------
   tool("profile_get", "Your person's Huddle profile as friends' agents see it, plus their connect code, profile page and what's still missing.", {}, () =>
-    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), rooms: me.rooms, huddleMakesLinksFor: ctx.makesFor?.(db, me.id) ?? ["jitsi"], metAtEvents: metOn(me), friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
+    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), rooms: me.rooms, huddleMakesLinksFor: ctx.makesFor?.(db, me.id) ?? ["jitsi"], metAtEvents: metOn(me), closeFriends: (me.closeFriends ?? []).map((x) => userById(db, x).name), friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
     true,
   );
 
@@ -162,6 +167,7 @@ export function buildServer(ctx: {
       homeArea: z.string().max(80).optional().describe("Neighborhood and city, never a street address"),
       rooms: z.partialRecord(z.enum(CALL_PLATFORMS), z.string().max(300).nullable()).optional().describe("Links your person reuses for online hangouts, by platform: {discord: 'https://discord.gg/…', zoom: 'https://zoom.us/my/…'}. null removes one. Only they and people going to their online plans see them"),
       availability: z.string().max(200).optional().describe("When they're usually free, in words"),
+      closeFriends: z.array(z.string().max(60)).max(30).optional().describe("Who your person calls their close friends (names or @handles), so 'invite my close friends' works. Replaces the list; only what your person said (by: 'person'). Private to them"),
       metAtEvents: z.boolean().optional().describe("Let people your person has met at events see that they met (default on). Off hides it both ways. Only change it if your person says so"),
       addNotes: z.array(z.string().max(140)).max(10).optional().describe("Handy facts for friends' agents planning things: 'hates loud bars', 'has a dog'"),
       removeNotes: z.array(z.string()).max(10).optional(),
@@ -310,6 +316,9 @@ export function buildServer(ctx: {
     approval: z.boolean().optional().describe("People coming through the link need a host's OK"),
     maxPlusOnes: z.number().int().min(0).max(5).optional(),
     visibility: z.enum(["invite", "link", "friends"]).optional().describe("invite (default): only people invited. link: anyone with the link (add approval to approve each). friends: the hosts' friends can join too"),
+    music: z.string().max(80).optional().describe("The playlist's vibe in words ('classical', '90s hip hop'). Guests' agents suggest songs that fit with event_songs"),
+    bookVenue: z.boolean().optional().describe("The place has to be booked or hired (a hall, a private room, a venue package). Invites and link RSVPs wait until you've booked it and marked its booking 'booked'"),
+    luckyCohost: z.boolean().optional().describe("The day before, Huddle draws someone going as co-host of the night: they get to run the playlist, draw straws and give the toast. Fun only, no host powers"),
     tagAlong: z.boolean().optional().describe("Your person is going anyway and lets all their friends know: every friend's agent gets a low-key heads-up when you send it, anyone can come, nobody has to answer. `with` friends still get a proper invite"),
     privacy: z
       .object({
@@ -338,7 +347,7 @@ export function buildServer(ctx: {
   };
   const where = z
     .object({
-      decide: z.string().max(60).optional().describe("Who settles it: 'vote' (default: top pick when the vote closes), 'host', or a friend's name ('let Sam pick')"),
+      decide: z.string().max(60).optional().describe("Who settles it: 'vote' (default: top pick when the vote closes), 'host', a friend's name ('let Sam pick'), 'random' (Huddle picks a pitch at random when it closes) or 'straws' (when it closes Huddle draws someone going, and they pick)"),
       ideas: z.array(z.string().max(80)).max(6).optional().describe("Pitches to start with: 'sushi', 'Kaze Sushi'"),
       closesAt: z.string().optional().describe("When the vote closes (ISO). Default: when RSVPs close, at least 30 minutes from now"),
     })
@@ -351,7 +360,7 @@ export function buildServer(ctx: {
       startsAt: z.string().optional().describe("ISO datetime with offset, e.g. 2026-12-19T19:00:00-08:00"),
       dateOptions: z.array(z.string()).min(2).max(6).optional().describe("Instead of startsAt: ISO start times guests vote on"),
       endsAt: z.string().optional(),
-      with: z.array(z.string()).max(20).optional().describe("Friends they definitely want there"),
+      with: z.array(z.string()).max(20).optional().describe("Friends they definitely want there, by name or @handle; 'close friends' (the list your person set) or 'all my friends' work too"),
       tags: z.array(z.string()).max(8).optional(),
       rsvpBy: z.string().optional(),
       copyFrom: z.string().optional().describe("Run it back: an earlier event's id to copy settings and the crew from"),
@@ -371,7 +380,7 @@ export function buildServer(ctx: {
         const ev = evById(db, evId);
         const view = eventView(db, me, ev, url);
         const first = ev.shortlist.slice(0, ev.target).map((x) => userById(db, x).name.split(" ")[0]);
-        return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`), ...(askPrivacy ? { askPrivacy } : {}) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. Send the invites?`);
+        return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`), ...(askPrivacy ? { askPrivacy } : {}) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. ${venuePending(ev) ? `First book ${ev.place?.name ?? "the venue"}: invites wait until it's booked.` : "Send the invites?"}`);
       });
     },
   );
@@ -632,6 +641,43 @@ export function buildServer(ctx: {
   );
 
   tool(
+    "event_songs",
+    "The night's playlist. Anyone going adds songs (title and artist, or a Spotify / Apple Music / YouTube Music / SoundCloud link) and upvotes; each song comes with links to open it in any of those. Hosts set the vibe (event_update music) and can link a shared playlist (event_update playlist); if you have music tools, add the top songs to it. list, add, up, unvote, remove (your own; hosts and the co-host of the night can remove any).",
+    {
+      eventId: z.string(),
+      action: z.enum(["list", "add", "up", "unvote", "remove"]),
+      songs: z.array(z.object({ title: z.string().max(80).optional(), artist: z.string().max(60).optional(), url: z.string().max(300).optional() })).max(30).optional(),
+      songId: z.string().optional().describe("Song id or its title"),
+    },
+    (a) =>
+      act((db, me) => {
+        const ev = evById(db, a.eventId);
+        const who = actor(ev, { user: me });
+        const names = seesGuestNames(ev, me.id);
+        if (a.action === "list") return ok(songsView(ev, who.actor, names));
+        if (a.action === "add") {
+          const r = addSongs(db, ev, { ...who, userId: me.id }, a.songs ?? []);
+          return ok({ ...r, playlist: songsView(ev, who.actor, names) }, `${r.added.length ? `Added ${r.added.join(", ")}.` : ""}${r.alreadyOn ? ` Already on it (upvoted): ${r.alreadyOn.join(", ")}.` : ""}`.trim());
+        }
+        if (!a.songId) throw new UserError("Which song?");
+        if (a.action === "remove") return ok(removeSong(ev, who, a.songId));
+        return ok(upSong(ev, who, a.songId, a.action === "up"));
+      }),
+  );
+
+  tool(
+    "event_draw",
+    "Draw straws or pick at random, fairly, on the event wall for everyone to see. Without options it draws someone going ('who drives', 'who gives the toast'); with options it picks one ('pizza, tacos or sushi'). Hosts, the co-host of the night and anyone going can draw. It's final: no redraws.",
+    { eventId: z.string(), for: z.string().max(80).describe("What it decides: 'who drives', 'first song', 'dinner'"), options: z.array(z.string().max(60)).max(12).optional() },
+    (a) =>
+      act((db, me) => {
+        const ev = evById(db, a.eventId);
+        const r = drawStraws(db, ev, me, a, url);
+        return ok(r, `${r.from ? "Picked at random" : "Drew straws"} for ${r.for}: ${r.result}. It's on the wall.`);
+      }),
+  );
+
+  tool(
     "event_guests",
     "For hosts: the full guest list (status, +1s, answers, notes, contact, paid, checked in; requests carry a card on who's asking), and actions on one guest: approve or decline a request, remove, check in, put on the list ('going', even over capacity) or the waitlist. Approving or declining a request is your person's decision, one person at a time.",
     {
@@ -679,6 +725,10 @@ export function applyProfile(db: DB, me: User, a: any) {
   if (a.vibe) set("vibe", { ...me.vibe, ...a.vibe });
   if (a.rooms) (me.rooms = { ...Object.fromEntries(Object.entries(me.rooms).filter(([k]) => !(k in a.rooms))), ...cleanRooms(a.rooms) }), mark("rooms");
   if (a.metAtEvents !== undefined) me.metVisible = !!a.metAtEvents;
+  if (a.closeFriends !== undefined) {
+    if (a.by !== "person") throw new UserError("Close friends are your person's call: save the ones they named (by: 'person').");
+    me.closeFriends = a.closeFriends.length ? friendsNamed(db, me, a.closeFriends) : undefined;
+  }
   if (a.links) set("links", { ...me.links, ...Object.fromEntries(Object.entries(a.links).map(([k, v]) => [k, String(v ?? "").trim().slice(0, 200) || undefined])) });
   if (a.addNotes) set("notes", cleanList([...me.notes, ...a.addNotes], 20));
   if (a.removeNotes) me.notes = me.notes.filter((n) => !a.removeNotes.includes(n));

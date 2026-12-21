@@ -5,7 +5,8 @@ import { THEMES, type DB, type EventRec, type Invite, type User } from "./store.
 import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
 import { requestCard, requestSummary } from "./requests.js";
-import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
+import { openIn, songList } from "./fun.js";
+import { canSelfJoin, venueBooking, venuePending, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
@@ -72,6 +73,7 @@ details summary{cursor:pointer;color:var(--ink2);font-weight:600;font-size:15px;
 .poll .opt{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;padding:10px 12px;border-radius:14px;background:var(--soft);margin-bottom:8px;position:relative;overflow:hidden}
 .poll .bar{position:absolute;left:0;top:0;bottom:0;background:var(--t-bg);opacity:.22}.poll .opt>*:not(.bar){position:relative}
 .bring li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1.5px solid var(--line)}.bring ul{list-style:none;padding:0;margin:0}
+.songlist{list-style:none;padding:0;margin:0;counter-reset:s}.songlist li{display:flex;justify-content:space-between;align-items:center;gap:10px;padding:10px 0;border-top:1.5px solid var(--line);counter-increment:s}.songlist li>div{flex:1;min-width:0}.songlist li>div::before{content:counter(s);float:left;width:24px;font-weight:700;color:var(--muted,#888)}.songlist li>div>span{margin-left:24px}.songlist .row form{margin:0}
 .photos{display:grid;grid-template-columns:repeat(3,1fr);gap:4px}.photos a{aspect-ratio:1/1;overflow:hidden;border-radius:6px;display:block}.photos img{width:100%;height:100%;object-fit:cover}
 .host{background:var(--soft);border-radius:24px;padding:20px;margin-top:10px}
 table{width:100%;border-collapse:collapse;font-size:15px}td,th{text-align:left;padding:8px 6px;border-top:1.5px solid var(--line);vertical-align:top}
@@ -463,6 +465,7 @@ const statusLabel: Record<string, string> = { yes: "You're going", maybe: "You'r
 function requestHtml(c: ReturnType<typeof requestCard>, act: (gid: string, a: string, label: string, alt?: boolean) => string) {
   const bits = [
     c.knows ? `Knows ${c.knows.join(", ")}` : "",
+    c.metAt?.length ? `You were both at ${c.metAt[0]}` : "",
     "job" in c && c.job ? c.job : "",
     "area" in c && c.area ? c.area : "",
     "interests" in c && c.interests?.length ? `Into ${c.interests.join(", ")}` : "",
@@ -543,7 +546,8 @@ ${ev.questions.map((q) => `<label>${esc(q.q)}${q.required ? "" : ` <span class="
   const choices = `<div class="choices">${[["yes", "👍", "Going"], ["maybe", "🤔", "Maybe"], ["no", "😢", "Can't go"]].map(([v, e, l]) => `<button name="answer" value="${v}" class="${g?.status === v ? "on" : ""}"><span class="e">${e}</span>${l}</button>`).join("")}</div>`;
   let rsvp = "";
   if (!open) rsvp = `<div class="rsvp"><b>${ev.status === "cancelled" ? "This event was cancelled." : "This one already happened."}</b></div>`;
-  else if (amHost) rsvp = `<div class="rsvp"><div class="status"><span class="pill">You're hosting</span><a href="#host">Host tools</a></div></div>`;
+  else if (amHost) rsvp = `<div class="rsvp"><div class="status"><span class="pill">You're hosting</span><a href="#host">Host tools</a></div>${venuePending(ev) ? `<p class="small" style="margin:10px 0 0"><b>Book the venue first.</b> ${esc(venueBooking(ev)?.what ?? "")}. Invites and RSVPs open once it's marked booked.</p>` : ""}</div>`;
+  else if (venuePending(ev) && !g) rsvp = `<div class="rsvp"><b>Not open yet.</b><p class="muted small" style="margin:6px 0 0">${esc(firstName(host))} is still booking the venue. Check back soon.</p></div>`;
   else if (g && g.status !== "pending" && g.status !== "expired")
     rsvp = `<div class="rsvp"><div class="status"><span class="pill">${statusLabel[g.status]}${g.plusOnes && g.status === "yes" ? ` +${g.plusOnes}` : ""}</span>${going ? `<a href="${self}/ticket">Your ticket</a>` : ""}</div>
 ${g.status === "declined" ? "" : `<details style="margin-top:12px"><summary>Change your RSVP</summary><form method="post" action="${self}/rsvp">${fields(false)}${choices}</form></details>`}</div>`;
@@ -574,7 +578,7 @@ ${maybe.length ? `<p class="muted small" style="margin-top:16px">Maybe: ${maybe.
 <form method="post" action="${self}/vote"><input type="hidden" name="poll" value="${esc(p.id)}">${p.options
             .map((o) => {
               const n = (p.votes[o.id] ?? []).length;
-              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}${t?.fairestId === o.id ? `<span class="tag">Fairest trip</span>` : ""}${meta(o) ? `<span class="muted small" style="display:block;font-weight:400">${[meta(o)!.place?.cuisine, meta(o)!.place?.price, meta(o)!.place?.rating ? `★ ${meta(o)!.place!.rating}` : "", meta(o)!.why, meta(o)!.pitchedBy ? `pitched by ${firstName({ name: meta(o)!.pitchedBy! })}` : "", meta(o)!.vetoes ? `${meta(o)!.vetoes} would rather not` : "", meta(o)!.travel ? `longest trip about ${meta(o)!.travel!.longest}` : ""].filter(Boolean).map(esc).join(" · ")}${meta(o)!.place?.url ? ` · <a href="${esc(meta(o)!.place!.url)}" target="_blank" rel="noopener">map / reviews</a>` : ""}</span>` : ""}</span><span class="muted small">${n}</span></label>${(amHost || (p.kind === "where" && who.user && p.decide === who.user.id)) && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
+              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}${t?.fairestId === o.id ? `<span class="tag">Fairest trip</span>` : ""}${meta(o) ? `<span class="muted small" style="display:block;font-weight:400">${[meta(o)!.place?.cuisine, meta(o)!.place?.price, meta(o)!.place?.rating ? `★ ${meta(o)!.place!.rating}` : "", meta(o)!.why, meta(o)!.pitchedBy ? `pitched by ${firstName({ name: meta(o)!.pitchedBy! })}` : "", meta(o)!.vetoes ? `${meta(o)!.vetoes} would rather not` : "", meta(o)!.travel ? `longest trip about ${meta(o)!.travel!.longest}` : ""].filter(Boolean).map(esc).join(" · ")}${meta(o)!.place?.url ? ` · <a href="${esc(meta(o)!.place!.url)}" target="_blank" rel="noopener">map / reviews</a>` : ""}</span>` : ""}</span><span class="muted small">${n}</span></label>${(amHost || (p.kind === "where" && who.user && (p.decide === who.user.id || (p.decide === "straws" && p.drawn === who.user.id)))) && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
             })
             .join("")}${can && p.options.length ? `<button class="btn sm">Vote</button>` : ""}</form>${p.kind === "where" && can && who.user ? `<form method="post" action="${self}/pitch" class="row" style="margin-top:10px;flex-wrap:nowrap"><input type="hidden" name="poll" value="${esc(p.id)}"><input name="pitch" maxlength="80" placeholder="A spot, a craving or a maps link" required style="flex:1;min-width:0"><button class="btn sm">Pitch</button></form>` : ""}</div>`;
         })
@@ -589,6 +593,28 @@ ${maybe.length ? `<p class="muted small" style="margin-top:16px">Maybe: ${maybe.
 ${g && open ? `<form method="post" action="${self}/paid" style="margin-top:12px"><button class="btn sm alt" name="paid" value="${g.paidAt ? "0" : "1"}">${g.paidAt ? "Marked as paid. Undo" : "I paid"}</button></form>` : ""}
 ${amHost ? `<p class="muted small" style="margin-top:10px">${ev.invites.filter((i) => i.paidAt).length} marked as paid.</p>` : ""}</section>`
     : "";
+
+  // the night's playlist
+  const songs = songList(ev);
+  const canSong = amHost || (!!g && ["yes", "maybe"].includes(g.status));
+  const meKey = who.user ? `u:${who.user.id}` : g ? `g:${g.id}` : "";
+  const dj = !!ev.lucky && ev.lucky.userId === who.user?.id;
+  const playlist =
+    ev.music || songs.length || ev.links.playlist || (amHost && open)
+      ? `<section class="sec songs" id="playlist"><h2>Playlist${ev.music ? ` <span class="muted small" style="font-family:Onest;font-weight:600">${esc(ev.music)}</span>` : ""}</h2>
+${ev.links.playlist ? `<p class="row" style="margin:-4px 0 12px"><a class="btn sm alt" href="${esc(ev.links.playlist)}" target="_blank" rel="noopener">Open the shared playlist</a></p>` : ""}
+${songs.length ? `<ol class="songlist">${songs
+          .map((x) => {
+            const o = openIn(x);
+            const mine = x.by === meKey;
+            return `<li><div><b>${esc(x.title)}</b>${x.artist ? ` <span class="muted">${esc(x.artist)}</span>` : ""}<span class="muted small" style="display:block">${seeNames || mine ? `${esc(mine ? "You" : firstName({ name: x.name }))} · ` : ""}<a href="${esc(x.url ?? o.spotify)}" target="_blank" rel="noopener">${x.url ? "Open" : "Spotify"}</a> · <a href="${esc(o.apple)}" target="_blank" rel="noopener">Apple Music</a> · <a href="${esc(o.youtube)}" target="_blank" rel="noopener">YouTube</a></span></div><span class="row">${canSong && open && !mine ? `<form method="post" action="${self}/upsong"><input type="hidden" name="song" value="${esc(x.id)}"><button class="btn sm ${x.ups.includes(meKey) ? "" : "alt"}" name="up" value="${x.ups.includes(meKey) ? "0" : "1"}" title="Upvote">▲ ${x.ups.length}</button></form>` : `<span class="muted small">▲ ${x.ups.length}</span>`}${(mine || amHost || dj) && open ? `<form method="post" action="${self}/delsong"><input type="hidden" name="song" value="${esc(x.id)}"><button class="btn sm alt" title="Take it off">✕</button></form>` : ""}</span></li>`;
+          })
+          .join("")}</ol>` : `<p class="muted">No songs yet.${canSong ? " Add the first one." : ""}</p>`}
+${canSong && open ? `<form method="post" action="${self}/song" class="row" style="margin-top:12px;flex-wrap:nowrap"><input name="song" maxlength="300" placeholder="Song – Artist, or a Spotify / Apple Music link" required style="flex:1"><button class="btn sm">Add</button></form>` : !canSong && open ? `<p class="muted small">RSVP to add songs.</p>` : ""}
+${songs.length && canSong ? `<p class="muted small" style="margin-top:10px"><a href="${self}/songs.txt" target="_blank">The whole list as text</a>, to paste into any playlist importer.</p>` : ""}
+${ev.lucky && seeNames ? `<p class="small" style="margin-top:12px">🎲 Co-host of the night: <b>${esc(dj ? "you!" : firstName(userById(db, ev.lucky.userId)))}</b></p>` : ""}
+${canSong && open && (amHost || going) ? `<details style="margin-top:12px"><summary>Draw straws</summary><form method="post" action="${self}/draw" style="margin-top:8px"><input name="for" maxlength="80" placeholder="What for? (who drives, first song…)" required><input name="options" maxlength="400" placeholder="Options, comma separated (leave empty to draw a person)" style="margin-top:8px"><p class="row" style="margin-top:8px"><button class="btn sm">Draw</button></p></form></details>` : ""}</section>`
+      : "";
 
   // bring list
   const actorKey = who.user ? `u:${who.user.id}` : g ? `g:${g.id}` : "";
@@ -664,7 +690,7 @@ ${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">P
 <div class="fact row" style="gap:8px">${hosts.map((h) => avatar(h.name, h.photoId)).join("")}<span>Hosted by ${hosts.map((h) => `<a href="/@${esc(h.username)}">${esc(h.name)}</a>`).join(" and ")}</span></div>
 </div>
 ${rsvp}
-${about}${polls}${guestsSec}${chip}${bring}${wall}${photos}${hostSec}
+${about}${polls}${guestsSec}${playlist}${chip}${bring}${wall}${photos}${hostSec}
 <p class="muted small" style="margin-top:30px">${me ? "" : `<a href="/join">Get Huddle</a> and your agent can RSVP for you.`}</p>
 </main></div>`;
 
@@ -753,7 +779,10 @@ ${editing ? "" : `<label>Bring list <span class="muted" style="font-weight:400">
 <label>Chip in</label><div class="row" style="flex-wrap:nowrap"><input name="chipAmount" type="number" min="0" max="5000" step="1" placeholder="$ each" value="${esc(ev?.chipIn?.amount ?? "")}" style="width:120px"><input name="chipNote" maxlength="140" placeholder="For the lane and shoes" value="${esc(ev?.chipIn?.note)}" style="flex:1"></div>
 <div class="row" style="margin-top:8px;flex-wrap:nowrap"><input name="venmo" maxlength="40" placeholder="Venmo @" value="${esc(ev?.chipIn?.venmo)}"><input name="cashapp" maxlength="40" placeholder="Cash App $" value="${esc(ev?.chipIn?.cashapp)}"><input name="paypal" maxlength="40" placeholder="PayPal.me" value="${esc(ev?.chipIn?.paypal)}"></div>
 <label>Dress code</label><input name="dressCode" maxlength="80" value="${esc(ev?.dressCode)}">
+<label>Playlist vibe <span class="muted" style="font-weight:400">(optional: guests add songs that fit)</span></label><input name="music" maxlength="80" value="${esc(ev?.music)}" placeholder="classical, 90s hip hop, feel-good pop">
 <label>Playlist link</label><input name="playlist" maxlength="300" value="${esc(ev?.links?.playlist)}" placeholder="https://open.spotify.com/…">
+<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="bookVenue" value="1"${ev?.bookVenue ? " checked" : ""}>The venue has to be booked first (invites wait until it is)</label>
+<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="luckyCohost" value="1"${ev?.luckyCohost ? " checked" : ""}>Lucky co-host: the day before, draw someone going to co-host the night</label>
 <p style="margin-top:24px"><button class="btn full">${editing ? "Save" : "Make the page"}</button></p></form>
 ${editing ? `<form method="post" action="/e/${esc(ev!.id)}/poster" enctype="multipart/form-data" data-upload style="margin-top:28px"><label>Poster image <span class="muted" style="font-weight:400">(optional, replaces the colour)</span></label><div class="row" style="flex-wrap:nowrap"><input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload</button></div></form>${ev?.posterId ? `<form method="post" action="/e/${esc(ev.id)}/poster"><input type="hidden" name="remove" value="1"><p style="margin-top:8px"><button class="btn sm alt">Use the colour instead</button></p></form>` : ""}` : ""}
 </main>`,

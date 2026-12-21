@@ -14,6 +14,7 @@ import { CALL_PLATFORMS, fail, id, type Actor, type Call, type CallPlatform, typ
 import { safeUrl } from "./guard.js";
 import { keepPin, whereTravel } from "./maps.js";
 import { findFriend, firstName, iso, liveLocation, norm, queue, userById } from "./social.js";
+import { drawOne, goingMembers } from "./fun.js";
 import { fmt, guestName, guestOf, hostIds, isHost, isSettled, notifyGuests, settle, type PublicUrl } from "./events.js";
 
 const HOUR = 3_600_000;
@@ -129,13 +130,19 @@ function actorName(db: DB, ev: EventRec, a: Actor) {
 function deciderWords(db: DB, ev: EventRec, p: Poll) {
   if (!p.decide || p.decide === "vote") return "everyone votes; the top pick wins when the vote closes";
   if (p.decide === "host") return `${firstName(userById(db, ev.hostId))} (the host) picks`;
+  if (p.decide === "random") return "pitch away; Huddle picks one at random when it closes";
+  if (p.decide === "straws") return p.drawn ? `${firstName(userById(db, p.drawn))} drew the short straw and picks` : "pitch and vote; when it closes Huddle draws straws and whoever's drawn picks";
   return `${firstName(userById(db, p.decide))} picks`;
 }
 
+/** Who settles a "where": a vote, the host, a friend by name, Huddle at random, or whoever draws the short straw. */
 export function resolveDecider(db: DB, me: User, decide?: string) {
-  if (!decide || norm(decide) === "vote" || norm(decide) === "everyone") return "vote";
-  if (norm(decide) === "host" || norm(decide) === "me") return "host";
-  return findFriend(db, me, decide).id;
+  const d = norm(decide ?? "");
+  if (!d || d === "vote" || d === "everyone") return "vote";
+  if (d === "host" || d === "me") return "host";
+  if (["random", "lucky", "surprise", "roulette", "dice"].includes(d)) return "random";
+  if (["straws", "draw straws", "short straw", "draw"].includes(d)) return "straws";
+  return findFriend(db, me, decide!).id;
 }
 
 function cleanPlace(p?: Partial<PlaceIdea>): PlaceIdea | undefined {
@@ -275,10 +282,10 @@ export function tally(db: DB, ev: EventRec, poll: Poll, me?: User) {
   };
 }
 
-const canPick = (ev: EventRec, poll: Poll, me: User) => isHost(ev, me.id) || poll.decide === me.id;
+const canPick = (ev: EventRec, poll: Poll, me: User) => isHost(ev, me.id) || poll.decide === me.id || (poll.decide === "straws" && poll.drawn === me.id);
 
 /** Settle where: a pitch, or a new place (a compromise the decider's agent found). */
-export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?: string; place?: Partial<PlaceIdea>; pollId?: string }, url: PublicUrl) {
+export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?: string; place?: Partial<PlaceIdea>; pollId?: string }, url: PublicUrl, auto = "The vote picked") {
   const poll = (p.pollId ? ev.polls.find((x) => x.id === p.pollId && x.kind === "where") : wherePoll(ev)) ?? fail("There's no open 'where' vote on this event.");
   if (me && !canPick(ev, poll, me)) fail(`${deciderWords(db, ev, poll).replace(/^./, (c) => c.toUpperCase())}.`);
   const place = cleanPlace(p.place);
@@ -294,7 +301,7 @@ export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?
     const what = `Find a ${opt.label} spot that works for everyone (see the crew's areas and food in the tally) and set it with event_update place.`;
     if (!ev.bookings.some((b) => b.what === what)) ev.bookings.unshift({ id: id("bk"), what, when: "now", needsApproval: false, status: "todo" });
   }
-  const how = me ? `${firstName(me)} picked` : "The vote picked";
+  const how = me ? `${firstName(me)} picked` : auto;
   const line = `${how} ${opt.label} for ${ev.title}${specific ? "" : `; ${firstName(userById(db, ev.hostId))}'s agent is finding the exact spot`}.`;
   notifyGuests(db, ev, by, `where:${poll.id}:picked`, { title: `${ev.title}: it's ${opt.label}`, text: line, say: line });
   if (!me) queue(db, { userId: ev.hostId, key: `event:${ev.id}:where:${poll.id}:picked`, kind: "event", urgent: false, title: `${ev.title}: it's ${opt.label}`, text: line, say: specific ? line : `${line.replace(/; .*$/, ".")} Want me to find the exact spot and book it?`, eventId: ev.id, data: { page: url(`/e/${ev.id}`) } });
@@ -311,12 +318,31 @@ export function sweepWhere(db: DB, url: PublicUrl) {
     if (!["draft", "inviting", "locked"].includes(ev.status)) continue;
     const poll = wherePoll(ev);
     if (!poll?.closesAt || t < +new Date(poll.closesAt)) continue;
-    const top = tally(db, ev, poll).options[0];
+    const t0 = tally(db, ev, poll);
+    const top = t0.options[0];
     if ((!poll.decide || poll.decide === "vote") && top && top.votes > top.vetoes * 2) {
       pickWhere(db, ev, undefined, { pick: top.id }, url);
       continue;
     }
-    const who = !poll.decide || poll.decide === "vote" || poll.decide === "host" ? ev.hostId : poll.decide;
+    if (poll.decide === "random") {
+      // Anything nobody's vetoed more than voted for is in the hat.
+      const hat = t0.options.filter((o) => o.vetoes <= o.votes);
+      if (hat.length) {
+        pickWhere(db, ev, undefined, { pick: drawOne(hat).id }, url, "Huddle drew");
+        continue;
+      }
+    }
+    if (poll.decide === "straws" && !poll.drawn) {
+      const pool = goingMembers(db, ev);
+      if (pool.length) {
+        poll.drawn = drawOne(pool).id;
+        const d = userById(db, poll.drawn);
+        const line = `🎲 ${d.name} drew the short straw: they pick where for ${ev.title}`;
+        if (ev.guestList !== "count") ev.posts.push({ id: id("po"), by: `u:${ev.hostId}`, name: "Huddle", kind: "update", text: `${line}.`, at: iso(), replies: [], reactions: {} });
+        if (ev.guestList !== "count") notifyGuests(db, ev, userById(db, ev.hostId), `where:${poll.id}:straw`, { title: `${ev.title}: short straw`, text: `${line}.`, say: `${firstName(d)} drew the short straw and picks where for ${ev.title}.`, who: ["yes", "maybe"] });
+      }
+    }
+    const who = poll.decide === "straws" ? (poll.drawn ?? ev.hostId) : !poll.decide || ["vote", "host", "random"].includes(poll.decide) ? ev.hostId : poll.decide;
     queue(db, {
       userId: who,
       key: `where:${poll.id}:due`,

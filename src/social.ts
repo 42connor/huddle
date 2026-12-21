@@ -118,6 +118,26 @@ export const friendIds = (db: DB, uid: string) => db.friendships.filter((f) => f
 export const areFriends = (db: DB, a: string, b: string) => !!friendship(db, a, b);
 
 /** Resolve "Sam", "sam k", or an id to one of this person's friends. */
+const CLOSE = ["close friends", "my close friends", "close friend", "besties", "inner circle", "my inner circle"];
+const ALL_FRIENDS = ["all my friends", "all friends", "my friends", "everyone", "all"];
+
+export const isGroupWord = (w: string) => CLOSE.includes(norm(w)) || ALL_FRIENDS.includes(norm(w));
+
+/** Names, @handles, "close friends" (the list your person set) or "all my friends", as friend ids. */
+export function friendsNamed(db: DB, me: User, names: string[]): string[] {
+  const out: string[] = [];
+  for (const w of names) {
+    const q = norm(w);
+    if (CLOSE.includes(q)) {
+      const close = (me.closeFriends ?? []).filter((x) => areFriends(db, me.id, x));
+      if (!close.length) fail("Your person hasn't said who their close friends are. Ask them, then save it with profile_update closeFriends (by: 'person').");
+      out.push(...close);
+    } else if (ALL_FRIENDS.includes(q)) out.push(...friendIds(db, me.id));
+    else out.push(findFriend(db, me, w).id);
+  }
+  return [...new Set(out)];
+}
+
 export function findFriend(db: DB, me: User, who: string): User {
   const ids = friendIds(db, me.id);
   const friends = ids.map((x) => userById(db, x));
