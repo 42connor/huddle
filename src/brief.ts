@@ -4,6 +4,7 @@
 import type { DB, User } from "./store.js";
 import { advise, counts, discover, guestOf, hostIds, inviteSay, isHost, myEvents, whenWhere, type PublicUrl } from "./events.js";
 import { firstName, friendIds, iso, pending, queue, tzOf, userById } from "./social.js";
+import { metNudges } from "./met.js";
 
 const HOUR = 3_600_000;
 
@@ -41,6 +42,9 @@ export function briefing(db: DB, me: User, url: PublicUrl) {
       data: { page: url(`/e/${ev.id}`), joinWith: `event_respond(eventId: "${ev.id}", answer: "yes", by: "person")` },
     });
   }
+
+  // People your person has been at events with: before a plan together, and after one.
+  metNudges(db, me, url);
 
   const items = pending(db, me).filter((x) => {
     if (x.kind !== "invite") return true;

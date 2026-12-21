@@ -402,5 +402,89 @@ r = await late("profile_update", { by: "agent", interests: ["chess"] });
 LIMITS.joinCooldownHours = 0;
 ok(r.data.profile.interests.includes("chess"), "the join cooldown blocks reaching out, not setting up");
 
+console.log("\n20. Mutual events: people you've met");
+const member = async (name: string, username: string, interests: string[]) => agent(`${base}/mcp/u/${store.tx((db) => createUser(db, { name, username, interests, agentName: "Bot" }).token)}`);
+const aiko = await member("Aiko Tanaka", "aiko", ["karaoke"]);
+const mia = await member("Mia Lopez", "mia", ["jazz"]);
+const noah = await member("Noah Kim", "noahk", ["film", "climbing"]);
+const lena = await member("Lena Berg", "lena", ["tennis"]);
+const ravi = await member("Ravi Rao", "ravi", ["chess"]);
+const aikoCode = store.tx((db) => liveCode(db, db.users.find((u) => u.username === "aiko")!));
+for (const f of [mia, noah, lena, ravi]) await f("connect", { code: aikoCode });
+await noah("profile_update", { by: "person", bio: "Film nerd", food: "vegan", spots: ["Roxie Theater"], addNotes: ["has a dog"] });
+const day = 86_400_000;
+const plan = async (title: string, withWho: string[], extra: Record<string, unknown> = {}) => {
+  const id = (await aiko("event_plan", { idea: title, title, startsAt: new Date(+fri + 7 * day).toISOString(), with: withWho, guests: withWho.length, ...extra })).data.id;
+  await aiko("event_invite", { eventId: id });
+  return id;
+};
+const yes = (who: typeof mia, eventId: string) => who("event_respond", { eventId, answer: "yes", by: "person" });
+// A: everyone sees the list. Mia, Noah and Lena go; Ravi says no; Zed comes through the link without an account.
+const bday = await plan("Aiko's birthday", ["Mia", "Noah", "Lena", "Ravi"], { visibility: "link", guests: 5 });
+for (const p of [mia, noah, lena]) await yes(p, bday);
+await ravi("event_respond", { eventId: bday, answer: "no", by: "person" });
+await browser().submit(`/e/${bday}/rsvp`, { name: "Zed Link", answer: "yes" });
+for (const g of (await aiko("event_guests", { eventId: bday })).data.filter((g: any) => ["Mia Lopez", "Noah Kim"].includes(g.name))) await aiko("event_guests", { eventId: bday, action: "checkin", guestId: g.guestId });
+// B: the guest list is just numbers. Mia and Ravi both go.
+const quiet = await plan("Quiet dinner", ["Mia", "Ravi"], { guestList: "count" });
+for (const p of [mia, ravi]) await yes(p, quiet);
+// C: names only for guests. Noah and Ravi both go.
+const film = await plan("Film club", ["Noah", "Ravi"], { guestList: "guests" });
+for (const p of [noah, ravi]) await yes(p, film);
+store.tx((db) => {
+  for (const e of db.events.filter((x) => [bday, quiet, film].includes(x.id))) {
+    e.startsAt = new Date(Date.now() - 3 * day).toISOString();
+    e.endsAt = new Date(Date.now() - 3 * day + 3 * 3_600_000).toISOString();
+    e.rsvpBy = new Date(Date.now() - 4 * day).toISOString();
+  }
+});
+r = await mia("people_known");
+const metNoah = r.data.people.find((p: any) => p.username === "@noahk");
+ok(metNoah?.metAt[0].title === "Aiko's birthday" && metNoah.metAt[0].how === "both checked in" && /You met Noah at Aiko's birthday in \w+/.test(metNoah.say), "Mia met Noah at Aiko's birthday (both checked in at the door)");
+ok(r.data.people.some((p: any) => p.username === "@lena" && p.metAt[0].how === "both went"), "saying yes to an event that happened counts too");
+ok(!r.data.people.some((p: any) => p.username === "@aiko"), "friends aren't on the list of people to meet");
+ok(metNoah.bio === "Film nerd" && metNoah.interests.includes("film") && !/vegan|Roxie|has a dog/.test(JSON.stringify(r.data)), "the seed is the public profile: no food, spots or notes");
+ok(!JSON.stringify(r.data).includes("Zed"), "a guest without an account never appears");
+ok(!r.data.people.some((p: any) => p.username === "@ravi"), "Ravi said no to the birthday, and the dinner's guest list was hidden: Mia never met him");
+await assert.rejects(ravi("people_known", { who: "Mia" }), /doesn't have an event/);
+ok(true, "a hidden guest list stays hidden from both sides");
+r = await noah("people_known", { who: "@ravi" });
+ok(r.data.person.metAt.length === 1 && r.data.person.metAt[0].title === "Film club", "\"only guests\" shows names to the people going");
+r = await mia("briefing");
+const after = r.data.items.find((x: any) => x.kind === "nudge" && x.eventId === bday);
+log("Bot", after?.say ?? "");
+ok(after && /Noah Kim/.test(after.say) && /Lena Berg/.test(after.say) && /connect/.test(after.say) && after.data.people[0].askWith, "after the party, Mia's agent hears who she met there and offers to connect");
+ok(!r.data.items.some((x: any) => x.kind === "nudge" && /Ravi|Zed/.test(JSON.stringify(x))), "no one hidden or without an account is mentioned");
+ok(!(await mia("friends")).data.some((f: any) => f.username === "noahk"), "nobody is connected automatically");
+
+await lena("profile_update", { by: "person", metAtEvents: false });
+ok(!(await mia("people_known")).data.people.some((p: any) => p.username === "@lena"), "Lena switched it off: Mia no longer sees they met");
+r = await lena("people_known");
+ok(r.data.off && !r.data.people, "and it's off both ways");
+ok((await lena("profile_get")).data.metAtEvents === false, "profile_get shows the switch");
+await assert.rejects(mia("people_known", { action: "ask", who: "@lena" }), /doesn't have an event/);
+
+const games = (await aiko("event_plan", { idea: "game night", title: "Game night", startsAt: new Date(Date.now() + 3 * day).toISOString(), with: ["Mia", "Noah"], guests: 2 })).data.id;
+await aiko("event_invite", { eventId: games });
+await yes(noah, games);
+r = await mia("briefing");
+const soonMet = r.data.items.find((x: any) => x.kind === "nudge" && x.eventId === games);
+log("Bot", soonMet?.say ?? "");
+ok(soonMet && /Noah Kim is on Game night/.test(soonMet.say) && /Aiko's birthday/.test(soonMet.say), "invited to a plan with someone she's met: Mia's agent says so");
+r = await mia("people_known", { eventId: games });
+ok(r.data.people.some((p: any) => p.username === "@noahk" && !p.friend && /Aiko's birthday/.test(p.say)) && r.data.people.find((p: any) => p.username === "@aiko")?.friend, "people_known on an event lists who she's met before, friends marked");
+
+r = await mia("people_known", { action: "ask", who: "@noahk" });
+log("Bot", r.say);
+ok(!(await mia("friends")).data.some((f: any) => f.username === "noahk"), "asking doesn't connect them");
+await assert.rejects(mia("people_known", { action: "ask", who: "Noah" }), /already asked/);
+await assert.rejects(ravi("people_known", { action: "accept", who: "@mia" }), /no connect request/);
+r = await noah("briefing");
+const req = r.data.items.find((x: any) => x.kind === "request" && x.from === "@mia");
+log("Bot", req?.say ?? "");
+ok(req && /met at Aiko's birthday/.test(req.say) && req.data.acceptWith, "Noah's agent asks him");
+r = await noah("people_known", { action: "accept", who: "@mia" });
+ok(r.data.connected && (await mia("friends")).data.some((f: any) => f.username === "noahk"), "on Noah's yes, they're friends");
+
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

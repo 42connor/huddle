@@ -1,6 +1,6 @@
 // People, friendships, the QR connect code, opt-in location and "who should I see".
 import { LIMITS, circleRoom } from "./guard.js";
-import { fail, hashToken, id, secret, shortCode, type DB, type InboxItem, type User } from "./store.js";
+import { fail, hashToken, id, secret, shortCode, type DB, type Friendship, type InboxItem, type User } from "./store.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
@@ -136,12 +136,19 @@ export function connect(db: DB, me: User, code: string, via: "qr" | "code" = "co
   const them = userByCode(db, code) ?? fail("That code didn't work. Codes last 7 days and a few uses; ask them for a fresh one (their QR, or `my_qr`).");
   if (them.id === me.id) fail("That's your own code.");
   if (areFriends(db, me.id, them.id)) return { friend: them, already: true };
-  // Beta: small private circles, and a code that wears out so a pasted link can't pull in a crowd.
+  befriend(db, me, them, via);
+  // Beta: a code that wears out so a pasted link can't pull in a crowd.
+  them.connectUses = (them.connectUses ?? 0) + 1;
+  if (them.connectUses >= LIMITS.codeUses) rotateCode(db, them);
+  return { friend: them, already: false };
+}
+
+/** Make two people friends and tell both. Callers have each side's say-so (a scanned code, an accepted request). */
+export function befriend(db: DB, me: User, them: User, via: Friendship["via"]) {
+  // Beta: small private circles.
   circleRoom(db, me, friendIds(db, me.id).length);
   circleRoom(db, them, friendIds(db, them.id).length);
   db.friendships.push({ a: me.id, b: them.id, since: iso(), via, hangouts: 0 });
-  them.connectUses = (them.connectUses ?? 0) + 1;
-  if (them.connectUses >= LIMITS.codeUses) rotateCode(db, them);
   for (const [to, other] of [[them, me], [me, them]] as const) {
     queue(db, {
       userId: to.id,
@@ -154,7 +161,6 @@ export function connect(db: DB, me: User, code: string, via: "qr" | "code" = "co
       fromId: other.id,
     });
   }
-  return { friend: them, already: false };
 }
 
 export function unfriend(db: DB, me: User, who: string) {

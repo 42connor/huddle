@@ -79,6 +79,8 @@ export interface User {
   /** Which fields the agent filled in and which the person did, so the person can see what was inferred. */
   filledBy: Record<string, "agent" | "person">;
   lastBriefingAt?: string;
+  /** "Let people I've met at events see that we met." Unset means on (the beta default). Off hides it both ways. */
+  metVisible?: boolean;
   tokenHash: string;
   connectCode: string;
   connectCodeExpiresAt: string;
@@ -92,7 +94,7 @@ export interface Friendship {
   a: string;
   b: string;
   since: string;
-  via: "qr" | "code" | "admin";
+  via: "qr" | "code" | "admin" | "met";
   lastHangoutAt?: string;
   hangouts: number;
 }
