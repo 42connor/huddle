@@ -7,7 +7,8 @@
 //   2. Known links only: a link has to be https and on a site Huddle knows (maps, reviews, video
 //      calls, music, tickets). Anything else in free text is removed; in a link field it's refused.
 //   3. No secrets out: text that would be shown to someone else can't carry a Huddle key, a sign-in
-//      link, an API key, a private key or a card number.
+//      link, an API key, a private key, a card number, or a Zoom or Google token or app secret
+//      (including the exact tokens of every account people have connected).
 //   4. Small private circles: a cap on friends, connect codes that wear out, a join cooldown, and a
 //      limit on how fast agents can message each other.
 import { createHash } from "node:crypto";
@@ -132,7 +133,10 @@ const KEY_SHAPES = [
   /\bxox[abprs]-[A-Za-z0-9-]{10,}/, // Slack
   /\bAKIA[0-9A-Z]{16}\b/, // AWS
   /\bAIza[0-9A-Za-z_-]{30,}/, // Google
-  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/, // JWT
+  /\beyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]+/, // JWT (Zoom's tokens are these)
+  /\bya29\.[A-Za-z0-9_-]{20,}/, // Google access token
+  /(?:^|[^\w/])1\/\/0[A-Za-z0-9_-]{20,}/, // Google refresh token
+  /\bGOCSPX-[A-Za-z0-9_-]{16,}/, // Google client secret
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,
   /\b\d{3}-\d{2}-\d{4}\b/, // US SSN
 ];
@@ -150,6 +154,16 @@ function luhn(digits: string) {
 
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 
+/** Hashes of secrets that live only in memory: app client secrets and short-lived access tokens. */
+const RUNTIME = new Set<string>();
+/** Remember a secret so secretIn refuses it exactly, whatever its shape. Only its hash is kept. */
+export function rememberSecret(s: string | undefined) {
+  if (!s || s.length < 12) return;
+  RUNTIME.add(sha(s));
+  if (RUNTIME.size > 2000) RUNTIME.delete(RUNTIME.values().next().value!);
+}
+export const secretHash = sha;
+
 /** What looks like a secret in this text, if anything. Huddle's own keys are checked exactly. */
 export function secretIn(db: DB, s: string): string | undefined {
   if (HUDDLE_SECRET_PATHS.test(s)) return "a Huddle key or sign-in link";
@@ -164,6 +178,12 @@ export function secretIn(db: DB, s: string): string | undefined {
   if (words) {
     const keys = new Set([...db.users.map((u) => u.tokenHash), ...db.sessions.map((x) => x.hash)]);
     if (words.some((w) => keys.has(sha(w)))) return "a Huddle key or sign-in link";
+  }
+  // Connected Zoom and Google accounts: their tokens are checked exactly, as are the app's secrets.
+  const long = s.match(/[A-Za-z0-9._~+/=-]{12,}/g);
+  if (long && (db.accounts.length || RUNTIME.size)) {
+    const keys = new Set([...db.accounts.flatMap((a) => a.hashes), ...RUNTIME]);
+    if (long.some((w) => keys.has(sha(w)) || keys.has(sha(w.replace(/[.=]+$/, ""))))) return "a password or API key";
   }
   return undefined;
 }

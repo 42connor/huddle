@@ -1,7 +1,7 @@
 // The MCP tools. One server per request, bound to the person whose token signed it.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { THEMES, UserError, type DB, type Store, type User } from "./store.js";
+import { THEMES, UserError, type CallPlatform, type DB, type Store, type User } from "./store.js";
 import {
   ack, cleanList, cleanUsername, connect, dayIdx, tzOf, validTz, findFriend, friendIds, friendView, iso, liveCode, newSession, rotateCode, sendMessage, shareLocation, suggest, unfriend, userById, DAYS,
 } from "./social.js";
@@ -24,7 +24,7 @@ Invites: each comes with \`advice\` from your person's own rules. If \`advice.ma
 
 Hosting: when your person wants to throw something, \`event_plan\` it (it picks who to ask from shared interests, who's nearby, and who they haven't seen; it can run a date poll instead of a fixed date, and set a theme, capacity, +1s, questions, chip-in and a bring list). Show them the plan in a sentence or two, and on their OK \`event_invite\`. Friends' agents answer; a no or silence frees the spot for the next person automatically. The page link (\`shareLink\`) lets anyone else RSVP too, unless it's invite-only. Do the bookings with your own tools (calendar, reservations, tickets), always asking before anything that costs money, and record them with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
 
-Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. Everyone going gets reminders with what it is, when in their own time zone, and how to join.
+Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account; Zoom and Meet once your person connects that account on their Huddle page, see \`profile_get\` huddleMakesLinksFor, and then Huddle also moves or cancels the meeting with the plan), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. If your person keeps making Zoom or Meet plans and you have no tools for that, tell them they can connect it on their Huddle page (\`web_link\`). Everyone going gets reminders with what it is, when in their own time zone, and how to join.
 
 Open plans: when your person doesn't know where yet ("who wants to grab food tonight?"), \`event_plan\` with \`placeTbd\` and invite. Friends' agents pitch spots or cravings with \`event_pitch\` (use your maps and reviews tools for real places and links), vote and veto; the vote, the host or a named friend settles it. When it's your person's call, the tally's crew (food, favourite spots, rough area) helps you find a place that suits everyone. When they already know the plan, just set the place.
 
@@ -48,8 +48,20 @@ const b64 = (bytes: Uint8Array) => {
   return btoa(s);
 };
 
-export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl; png: Png }) {
+export function buildServer(ctx: {
+  store: Store;
+  userId: string;
+  url: PublicUrl;
+  png: Png;
+  /** Make, move or cancel Huddle-made Zoom meetings and Meets after a change (meetings.ts). Never throws. */
+  settle?: () => Promise<void>;
+  /** Platforms Huddle makes links for on this person's plans. */
+  makesFor?: (db: DB, userId: string) => CallPlatform[];
+}) {
   const { store, userId, url } = ctx;
+  const settle = async () => {
+    if (ctx.settle) await ctx.settle();
+  };
   const server = new McpServer({ name: "huddle", version: "0.2.0" }, { instructions: INSTRUCTIONS });
 
   /** The arguments of the call being run: checked for secrets inside the transaction, where Huddle's keys are. */
@@ -69,7 +81,9 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         // Structural: every string an agent sends is cleaned before any code sees it (see guard.ts).
         const clean = cleanArgs(a ?? {});
         args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
-        return await run(clean);
+        const out = await run(clean);
+        if (!readOnly) await settle();
+        return out;
       } catch (e) {
         if (e instanceof UserError) return err(e);
         throw e;
@@ -91,7 +105,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
 
   // ---------- profile ----------
   tool("profile_get", "Your person's Huddle profile as friends' agents see it, plus their connect code, profile page and what's still missing.", {}, () =>
-    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), rooms: me.rooms, friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
+    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), rooms: me.rooms, huddleMakesLinksFor: ctx.makesFor?.(db, me.id) ?? ["jitsi"], friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
     true,
   );
 
@@ -258,7 +272,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     online: z
       .object({
         platform: z.enum(CALL_PLATFORMS),
-        url: z.string().max(300).optional().describe("The join link. Leave out to use your person's saved room, have Huddle make one (jitsi), or make it yourself after (it shows up in bookings)"),
+        url: z.string().max(300).optional().describe("The join link. Leave out to use your person's saved room, have Huddle make one (jitsi always; zoom and meet when your person connected that account), or make it yourself after (it shows up in bookings)"),
         how: z.string().max(140).optional().describe("How to join, in a line: 'voice channel #game-night, bring a controller'"),
       })
       .nullable()
@@ -288,14 +302,20 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       placeTbd: where.optional(),
       ...settings,
     },
-    (a) =>
-      act((db, me) => {
+    async (a) => {
+      const { evId, ranked } = act((db, me) => {
         const { ev, ranked } = planEvent(db, me, a);
         if (a.bring?.length) addBring(ev, { user: me }, a.bring);
+        return { evId: ev.id, ranked };
+      });
+      await settle(); // a Huddle-made Zoom or Meet link is in before the plan is shown
+      return act((db, me) => {
+        const ev = evById(db, evId);
         const view = eventView(db, me, ev, url);
         const first = ev.shortlist.slice(0, ev.target).map((x) => userById(db, x).name.split(" ")[0]);
         return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. Send the invites?`);
-      }),
+      });
+    },
   );
 
   tool("event_invite", "Send the invites for a planned event (or ask more people). Friends' agents get them in their briefing; no or silence moves to the next person on the list automatically.", {
@@ -341,7 +361,11 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       placeTbd: where.optional().describe("Open 'where should we go' voting now"),
       ...settings,
     },
-    (a) => act((db, me) => ok(eventView(db, me, updateEvent(db, me, a.eventId, a, url), url), "Updated.")),
+    async (a) => {
+      const evId = act((db, me) => updateEvent(db, me, a.eventId, a, url).id);
+      await settle(); // a Huddle-made meeting follows the new time, or goes with the cancel
+      return act((db, me) => ok(eventView(db, me, evById(db, evId), url), "Updated."));
+    },
   );
 
   tool("events", "Your person's events: hosting, invited and going. Pass eventId for one (with its page, wall, polls and bring list).", { eventId: z.string().optional(), includePast: z.boolean().optional() }, ({ eventId, includePast }) =>

@@ -707,7 +707,21 @@ ${editing ? `<form method="post" action="/e/${esc(ev!.id)}/poster" enctype="mult
 
 // ---------- you ----------
 
-export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string } }) {
+/** Zoom / Google accounts the person can connect so Huddle makes meeting links for them. */
+export interface CallAccount {
+  provider: string;
+  label: string;
+  makes: string;
+  connected: boolean;
+  email?: string;
+}
+
+function callAccounts(list: CallAccount[]) {
+  return `<section class="sec" id="calls"><h2>Video calls</h2><p class="muted">Connect an account and Huddle makes the link for your online plans on it, and moves or cancels it when the plan changes. Only you see which account is connected; your agent and friends never see your sign-in.</p>
+${list.map((a) => `<div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:center;margin-top:12px"><span style="flex:1;min-width:0"><b>${esc(a.label)}</b><br><span class="muted">${a.connected ? `Connected${a.email ? ` as ${esc(a.email)}` : ""}. Huddle makes ${esc(a.makes)}.` : `Huddle can make ${esc(a.makes)}.`}</span></span>${a.connected ? `<form method="post" action="/me/disconnect/${esc(a.provider)}" data-confirm="Disconnect ${esc(a.label)}? Links Huddle already made keep working." style="flex-shrink:0"><button class="btn sm alt">Disconnect</button></form>` : `<a class="btn sm" style="flex-shrink:0" href="/me/connect/${esc(a.provider)}">Connect ${esc(a.label)}</a>`}</div>`).join("")}</section>`;
+}
+
+export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[] }) {
   const { db, me, url } = d;
   const friends = friendIds(db, me.id).map((f) => userById(db, f)).sort((a, b) => a.name.localeCompare(b.name));
   const card = (ev: EventRec) => {
@@ -730,6 +744,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Friends</h2>${friends.length ? `<div class="guests">${friends.map((f) => `<a href="/@${esc(f.username)}">${avatar(f.name, f.photoId)}${esc(firstName(f))}</a>`).join("")}</div>` : `<p class="muted">Show friends your card below and they're one scan away.</p>`}</section>
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
+${d.calls?.length ? callAccounts(d.calls) : ""}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 <section class="sec"><form method="post" action="/logout"><button class="btn sm alt">Sign out</button></form></section>
 </main>`,

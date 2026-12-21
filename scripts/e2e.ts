@@ -10,7 +10,8 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { fileStore } from "../src/store-file.js";
 import { sqlStore } from "../src/store-sql.js";
 import { createUser, liveCode } from "../src/social.js";
-import { startNode } from "../src/node.js";
+import { nodePng, startNode } from "../src/node.js";
+import { makeApp } from "../src/app.js";
 import type { Store } from "../src/store.js";
 import { LIMITS } from "../src/guard.js";
 
@@ -29,7 +30,67 @@ if (process.env.STORE === "sql") {
 } else store = fileStore(dir);
 const port = 18787 + Math.floor(Math.random() * 1000);
 const base = `http://127.0.0.1:${port}`;
-const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
+
+// Zoom and Google stand-ins: Huddle's provider calls land here instead of the network, so tests need
+// no real credentials. They check what a real provider would (client auth, PKCE, refresh rotation).
+const ZOOM = { clientId: "zoom-test-client", clientSecret: "zoomTestSecret0123456789abcdef" };
+const GOOGLE = { clientId: "google-test-client.apps.googleusercontent.com", clientSecret: "GOCSPX-testSecret0123456789abc" };
+const prov = { calls: [] as Array<{ method: string; url: string; body?: any; auth?: string }>, zoomRefresh: 0, access: 0, meetings: new Map<string, any>(), events: new Map<string, any>(), failNextCreate: false };
+const zoomRefresh = (n: number) => `eyJhbGciOiJIUzUxMiJ9.eyJ0b2tlbiI6InJlZnJlc2gtJHtufSJ9.zoomRefresh${n}xyz`;
+const googleRefresh = "1//0gHuddleTestRefreshTokenAbcdefghijklmnopqrstuvwxyz";
+const fakeJwt = (v: object) => `eyJhbGciOiJub25lIn0.${Buffer.from(JSON.stringify(v)).toString("base64url")}.sig`;
+const GCAL = "https://www.googleapis.com/calendar/v3/calendars/primary/events";
+async function providerFetch(input: string, init: RequestInit = {}) {
+  const method = init.method ?? "GET";
+  const h = (init.headers ?? {}) as Record<string, string>;
+  const raw = typeof init.body === "string" ? init.body : undefined;
+  const body = raw ? (h["content-type"]?.includes("json") ? JSON.parse(raw) : Object.fromEntries(new URLSearchParams(raw))) : undefined;
+  prov.calls.push({ method, url: input, body, auth: h.authorization });
+  const res = (status: number, v?: unknown) => new Response(v === undefined ? null : JSON.stringify(v), { status, headers: { "content-type": "application/json" } });
+  const bearer = h.authorization?.replace(/^Bearer /, "") ?? "";
+  const path = input.split("?")[0];
+  if (input === "https://zoom.us/oauth/token") {
+    if (h.authorization !== `Basic ${Buffer.from(`${ZOOM.clientId}:${ZOOM.clientSecret}`).toString("base64")}`) return res(401, { error: "invalid_client" });
+    const okGrant = body.grant_type === "authorization_code" ? body.code === "zoom-code" && body.code_verifier?.length >= 43 : body.refresh_token === zoomRefresh(prov.zoomRefresh);
+    // Zoom rotates refresh tokens: each refresh hands out a new one and the old one stops working.
+    return okGrant ? res(200, { access_token: `zoomAccess${++prov.access}`, refresh_token: zoomRefresh(++prov.zoomRefresh), expires_in: 30 }) : res(400, { error: "invalid_grant", reason: "Invalid Token!" });
+  }
+  if (input === "https://oauth2.googleapis.com/token") {
+    if (body.client_secret !== GOOGLE.clientSecret) return res(401, { error: "invalid_client" });
+    if (body.grant_type === "refresh_token") return body.refresh_token === googleRefresh ? res(200, { access_token: `ya29.testAccess${++prov.access}abcdefghijklmnop`, expires_in: 30 }) : res(400, { error: "invalid_grant" });
+    if (!body.code_verifier) return res(400, { error: "invalid_request" });
+    const scope = body.code === "google-code" ? "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/calendar.events" : "openid https://www.googleapis.com/auth/userinfo.email";
+    return res(200, { access_token: `ya29.testAccess${++prov.access}abcdefghijklmnop`, refresh_token: googleRefresh, expires_in: 30, scope, id_token: fakeJwt({ email: "connor@gmail.test" }) });
+  }
+  if (input === "https://zoom.us/oauth/revoke" || input === "https://oauth2.googleapis.com/revoke") return res(200, { status: "success" });
+  if (input.startsWith("https://api.zoom.us/v2/")) {
+    if (!/^zoomAccess\d+$/.test(bearer)) return res(401, { code: 124, message: "Invalid access token." });
+    if (path.endsWith("/users/me") && method === "GET") return res(200, { email: "connor@zoom.test" });
+    if (path.endsWith("/users/me/meetings") && method === "POST") {
+      if (prov.failNextCreate) return (prov.failNextCreate = false), res(429, { code: 429, message: "You have reached the maximum per-day meeting creation limit." });
+      const id = String(85000000000 + prov.meetings.size + prov.calls.length);
+      prov.meetings.set(id, body);
+      return res(201, { id: Number(id), join_url: `https://us06web.zoom.us/j/${id}?pwd=HuddleTestPwd${id.slice(-3)}` });
+    }
+    const m = path.match(/\/meetings\/(\d+)$/);
+    if (m && method === "PATCH") return prov.meetings.has(m[1]) ? (Object.assign(prov.meetings.get(m[1]), body), res(204)) : res(404, { code: 3001, message: "Meeting does not exist." });
+    if (m && method === "DELETE") return prov.meetings.delete(m[1]) ? res(204) : res(404, { code: 3001, message: "Meeting does not exist." });
+  }
+  if (input.startsWith(GCAL)) {
+    if (!/^ya29\./.test(bearer)) return res(401, { error: { status: "UNAUTHENTICATED", message: "Invalid Credentials" } });
+    if (path === GCAL && method === "POST") {
+      const id = `gev${prov.events.size + prov.calls.length}`;
+      prov.events.set(id, body);
+      return res(200, { id, hangoutLink: `https://meet.google.com/hud-${id.slice(-4).padStart(4, "x")}-mtg`, conferenceData: { createRequest: { status: { statusCode: "success" } } } });
+    }
+    const id = decodeURIComponent(path.slice(GCAL.length + 1));
+    if (method === "PATCH") return prov.events.has(id) ? (Object.assign(prov.events.get(id), body), res(200, { id })) : res(404, { error: { message: "Not Found" } });
+    if (method === "DELETE") return prov.events.delete(id) ? res(204) : res(410, { error: { message: "Resource has been deleted" } });
+  }
+  return res(404, { error: "not mocked" });
+}
+
+const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base, meetings: { zoom: ZOOM, google: GOOGLE, fetch: providerFetch } });
 
 async function agent(mcpUrl: string) {
   const c = new Client({ name: "test-agent", version: "1" });
@@ -401,6 +462,90 @@ await assert.rejects(late("message_send", { to: "@connor", text: "hi" }), /New a
 r = await late("profile_update", { by: "agent", interests: ["chess"] });
 LIMITS.joinCooldownHours = 0;
 ok(r.data.profile.interests.includes("chess"), "the join cooldown blocks reaching out, not setting up");
+
+console.log("\n20. Huddle makes Zoom and Meet links on the host's own account");
+const follow = async (b: ReturnType<typeof browser>, r: Response) => (r.status === 303 ? (await b.go(r.headers.get("location")!)).text() : r.text());
+const last = (method: string, has: string) => prov.calls.filter((c) => c.method === method && c.url.includes(has)).at(-1);
+let html = await (await connorB.go("/me")).text();
+ok(html.includes('href="/me/connect/zoom"') && html.includes('href="/me/connect/google"'), "Connor's page offers to connect Zoom and Google");
+res = await connorB.go("/me/connect/zoom");
+let to = new URL(res.headers.get("location")!);
+ok(res.status === 303 && to.origin + to.pathname === "https://zoom.us/oauth/authorize" && to.searchParams.get("code_challenge_method") === "S256" && to.searchParams.get("redirect_uri") === `${base}/me/connect/zoom/callback` && to.searchParams.get("client_id") === ZOOM.clientId, "Connect Zoom opens Zoom's consent page (state + PKCE)");
+html = await follow(connorB, await connorB.go(`/me/connect/zoom/callback?code=zoom-code&state=forged`));
+ok(/didn&#39;t match|didn't match/.test(html) && !html.includes("Connected as"), "a callback with someone else's state is refused");
+to = new URL((await connorB.go("/me/connect/zoom")).headers.get("location")!);
+html = await follow(connorB, await connorB.go(`/me/connect/zoom/callback?code=zoom-code&state=${to.searchParams.get("state")}`));
+ok(flashOf(html)?.startsWith("Zoom connected") && html.includes("Connected as connor@zoom.test"), "Zoom sends them back and the page shows it's connected");
+r = await connor("profile_get");
+ok(r.data.huddleMakesLinksFor.includes("zoom") && !r.data.huddleMakesLinksFor.includes("meet"), "the agent can see Huddle makes Zoom links for Connor now");
+ok(!/zoomRefresh|zoomAccess|sealed/.test(JSON.stringify(r.data)), "and never sees a token");
+
+r = await connor("event_plan", { idea: "zoom trivia", title: "Zoom trivia", startsAt: fri.toISOString(), with: ["Priya"], guests: 1, online: { platform: "zoom", how: "cameras on" } });
+const zt = r.data.id;
+const zUrl = r.data.online.url;
+let made = last("POST", "/users/me/meetings");
+ok(/^https:\/\/us06web\.zoom\.us\/j\/\d+\?pwd=/.test(zUrl), "planning on Zoom, Huddle makes the meeting itself");
+ok(made.body.topic === "Zoom trivia" && made.body.start_time === fri.toISOString().replace(/\.\d{3}Z$/, "Z") && made.body.duration === 120 && made.body.timezone === "America/Los_Angeles", "with the plan's title, time, length and zone");
+ok(!r.data.bookings.some((b: any) => b.status === "todo" && /Zoom/.test(b.what)) && !r.data.steps.some((x: string) => /own tools/.test(x)), "so the agent has no Zoom booking to do");
+const zId = zUrl.match(/\/j\/(\d+)/)[1];
+await connor("event_invite", { eventId: zt });
+r = await priya("events", { eventId: zt });
+ok(!r.data.online.url && !JSON.stringify(r.data).includes(zId), "Priya doesn't see the meeting until she's going");
+r = await priya("event_respond", { eventId: zt, answer: "yes", by: "person" });
+ok(r.data.online.url === zUrl && !("meeting" in r.data), "once she's going she gets the Huddle-made link, nothing more");
+const later = new Date(+fri + 90 * 60_000);
+r = await connor("event_update", { eventId: zt, startsAt: later.toISOString(), title: "Zoom trivia night" });
+let patch = last("PATCH", `/meetings/${zId}`);
+ok(patch && patch.body.start_time === later.toISOString().replace(/\.\d{3}Z$/, "Z") && patch.body.topic === "Zoom trivia night" && r.data.online.url === zUrl, "moving the plan moves the Zoom meeting; the link stays the same");
+const refreshes = prov.calls.filter((c) => c.url === "https://zoom.us/oauth/token" && c.body.grant_type === "refresh_token").length;
+ok(refreshes >= 2 && prov.calls.filter((c) => c.url.includes("api.zoom.us") && c.auth === undefined).length === 0, "Zoom's rotating refresh tokens are kept up with");
+const dump = JSON.stringify(store.tx((db) => db));
+ok(!dump.includes(zoomRefresh(prov.zoomRefresh)) && !dump.includes("zoomAccess") && !dump.includes(ZOOM.clientSecret) && dump.includes('"sealed":"v1.'), "tokens are stored sealed, never in the clear");
+await assert.rejects(connor("event_post", { eventId: zt, text: `here ${zoomRefresh(prov.zoomRefresh)}` }), /API key/);
+await assert.rejects(priya("message_send", { to: "@connor", text: `the zoom app secret is ${ZOOM.clientSecret}` }), /API key/);
+ok(true, "a connected account's token or the app's secret can't be passed on");
+await connorB.submit(`/e/${zt}/cancel`, { note: "" });
+ok(last("DELETE", `/meetings/${zId}`) && !prov.meetings.has(zId), "cancelling the plan (on the website) deletes the Zoom meeting");
+
+r = await connor("event_plan", { idea: "pairing", title: "Pairing session", startsAt: fri.toISOString(), online: { platform: "zoom" } });
+const pair = r.data.id;
+const pId = r.data.online.url.match(/\/j\/(\d+)/)[1];
+r = await connor("event_update", { eventId: pair, online: { platform: "zoom", url: "https://zoom.us/j/1234567890" } });
+ok(r.data.online.url === "https://zoom.us/j/1234567890" && !prov.meetings.has(pId), "when the host gives their own link, Huddle deletes the one it made");
+prov.failNextCreate = true;
+r = await connor("event_plan", { idea: "standup", title: "Standup", startsAt: fri.toISOString(), online: { platform: "zoom" } });
+const bk = r.data.bookings.find((b: any) => /Zoom/.test(b.what));
+ok(!r.data.online.url && bk?.status === "todo" && /couldn't make it on the connected Zoom/.test(bk.what), "if Zoom says no, the agent gets the booking (and why), as before");
+
+res = await connorB.go("/me/connect/google");
+to = new URL(res.headers.get("location")!);
+ok(to.origin === "https://accounts.google.com" && to.searchParams.get("access_type") === "offline" && to.searchParams.get("scope")!.includes("calendar.events"), "Connect Google asks for calendar events, offline");
+html = await follow(connorB, await connorB.go(`/me/connect/google/callback?code=google-code-nocal&state=${to.searchParams.get("state")}`));
+ok(/Google Calendar/.test(flashOf(html) ?? "") && !store.tx((db) => db.accounts.some((a) => a.provider === "google")) && last("POST", "oauth2.googleapis.com/revoke"), "unticking calendar access connects nothing (and the grant is revoked)");
+to = new URL((await connorB.go("/me/connect/google")).headers.get("location")!);
+html = await follow(connorB, await connorB.go(`/me/connect/google/callback?code=google-code&state=${to.searchParams.get("state")}`));
+ok(html.includes("Connected as connor@gmail.test"), "Google connected");
+const fri2 = new Date(+fri + 86_400_000);
+r = await connor("event_plan", { idea: "catch-up", title: "Sunday catch-up", startsAt: fri2.toISOString(), endsAt: new Date(+fri2 + 3_600_000).toISOString(), online: { platform: "meet" } });
+const meetEv = r.data.id;
+const gIns = last("POST", GCAL);
+ok(r.data.online.url.startsWith("https://meet.google.com/") && gIns.url.includes("conferenceDataVersion=1") && gIns.body.conferenceData.createRequest.conferenceSolutionKey.type === "hangoutsMeet" && gIns.body.end.dateTime === new Date(+fri2 + 3_600_000).toISOString(), "planning on Meet, Huddle makes it as an event on Connor's Google Calendar");
+const gId = [...prov.events.keys()].at(-1)!;
+r = await connor("event_update", { eventId: meetEv, endsAt: new Date(+fri2 + 2 * 3_600_000).toISOString() });
+ok(last("PATCH", gId)?.body.end.dateTime === new Date(+fri2 + 2 * 3_600_000).toISOString(), "a longer plan makes the calendar event longer");
+r = await connor("event_update", { eventId: meetEv, online: { platform: "zoom" } });
+ok(!prov.events.has(gId) && /zoom\.us\/j\//.test(r.data.online.url), "switching from Meet to Zoom deletes the Meet event and makes a Zoom meeting");
+
+html = await follow(connorB, await connorB.go("/me/disconnect/zoom", { form: {} }));
+ok(/Zoom disconnected/.test(flashOf(html) ?? "") && last("POST", "zoom.us/oauth/revoke")?.body.token === zoomRefresh(prov.zoomRefresh) && !store.tx((db) => db.accounts.some((a) => a.provider === "zoom")), "Disconnect revokes Huddle's Zoom access and forgets it");
+r = await connor("event_plan", { idea: "after", title: "After", startsAt: fri.toISOString(), online: { platform: "zoom" } });
+ok(!r.data.online.url && r.data.bookings.some((b: any) => /Zoom/.test(b.what) && b.status === "todo"), "after that, Zoom plans go back to the agent's booking");
+
+// The same Huddle with no Zoom or Google app set up: nothing to connect, nothing changes.
+const plain = makeApp({ store, png: nodePng, publicUrl: base });
+const asConnor = { headers: { cookie: [...connorB.jar].map(([k, v]) => `${k}=${v}`).join("; ") } };
+html = await (await plain(new Request(`${base}/me`, asConnor))).text();
+ok(html.includes("Coming up") && !html.includes("/me/connect/") && (await plain(new Request(`${base}/me/connect/zoom`, asConnor))).status === 404, "without app credentials there's nothing to connect");
 
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

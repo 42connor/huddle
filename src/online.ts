@@ -2,8 +2,9 @@
 //
 // Online: an event can have a call or a stream (Zoom, Meet, Discord, ...), alone or next to a real
 // place. The join link comes from the host's saved room, from Huddle (a Jitsi room needs no
-// account), or from the host's agent, which makes the meeting with its own Zoom or calendar tools
-// the same way it books a table: it's a booking on the event until the link is in.
+// account; Zoom and Meet when the host connected that account, see meetings.ts), or from the host's
+// agent, which makes the meeting with its own Zoom or calendar tools the same way it books a table:
+// it's a booking on the event until the link is in.
 //
 // Open plans ("where should we go?"): anyone on the event pitches a spot or a kind of food, votes,
 // and vetoes. Whoever the host chose settles it: the top pick when the vote closes, the host, or a
@@ -75,7 +76,8 @@ export function syncCallBooking(ev: EventRec) {
   const b = ev.bookings.find((x) => x.id.startsWith("bk_call"));
   if (ev.call && !ev.call.url) {
     const meta = PLATFORMS[ev.call.platform];
-    const what = `${meta.make} for ${ev.title} (${ev.dateTbd ? "once the date is set" : fmt(ev.startsAt, ev.tz)}), then save it with event_update online.url.`;
+    const failed = ev.meeting?.error ? ` (Huddle couldn't make it on the connected ${ev.meeting.provider === "zoom" ? "Zoom" : "Google"} account: ${ev.meeting.error})` : "";
+    const what = `${meta.make} for ${ev.title} (${ev.dateTbd ? "once the date is set" : fmt(ev.startsAt, ev.tz)}), then save it with event_update online.url.${failed}`;
     if (b) Object.assign(b, { what, status: "todo" });
     else ev.bookings.unshift({ id: id("bk_call"), what, when: "now", needsApproval: false, status: "todo" });
   } else if (b) {

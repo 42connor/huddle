@@ -31,6 +31,40 @@ export interface Call {
   source?: "room" | "huddle" | "host";
 }
 
+/** Accounts a person connects on the website so Huddle can make meetings for them. */
+export const PROVIDERS = ["zoom", "google"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/**
+ * A connected Zoom or Google account. The refresh token is sealed (AES-GCM, bound to this person and
+ * provider) and never leaves the server; `hashes` lets the secret check spot it if it ever turns up
+ * in text. Only the person sees which account is connected.
+ */
+export interface Account {
+  id: string; // `${userId}:${provider}`
+  userId: string;
+  provider: Provider;
+  email?: string;
+  sealed: string;
+  hashes: string[];
+  connectedAt: string;
+}
+
+/** A meeting Huddle made on the host's own Zoom or Google Calendar, and what it was last set to. */
+export interface Meeting {
+  provider: Provider;
+  /** Whose account it lives on. */
+  userId: string;
+  /** The provider's id. Missing when making it failed (error says why). */
+  ref?: string;
+  url?: string;
+  title?: string;
+  startsAt?: string;
+  endsAt?: string;
+  error?: string;
+  at: string;
+}
+
 export interface Location {
   area: string; // "Mission, SF" - what friends see
   lat?: number; // rounded to 2 decimals (~1 km) before it is stored
@@ -261,6 +295,8 @@ export interface EventRec {
   placeTbd?: boolean;
   /** Online or hybrid: the call or stream. */
   call?: Call;
+  /** A Zoom meeting or Meet that Huddle made on the host's account for `call`. */
+  meeting?: Meeting;
   /** Hide the street address from anyone who hasn't said yes. */
   hideAddress: boolean;
   budgetPerPerson?: number;
@@ -330,9 +366,10 @@ export interface DB {
   events: EventRec[];
   inbox: InboxItem[];
   sessions: Session[];
+  accounts: Account[];
 }
 
-export const emptyDB = (): DB => ({ version: 2, users: [], friendships: [], events: [], inbox: [], sessions: [] });
+export const emptyDB = (): DB => ({ version: 2, users: [], friendships: [], events: [], inbox: [], sessions: [], accounts: [] });
 
 export interface Blob {
   type: string;
@@ -351,6 +388,7 @@ export interface Store {
 export function upgrade(db: DB): DB {
   db.version = 2;
   db.sessions ??= [];
+  db.accounts ??= [];
   for (const u of db.users) {
     u.spots ??= [];
     u.prompts ??= [];

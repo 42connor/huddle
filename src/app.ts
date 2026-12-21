@@ -13,6 +13,7 @@ import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, l
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
+import { makeMeetings, type MeetingConfig } from "./meetings.js";
 import { ICONS } from "./icons.js";
 import type { Png } from "./render.js";
 
@@ -23,6 +24,8 @@ export interface AppOptions {
   publicUrl?: string;
   /** Beta limits from the environment: FRIEND_CAP, JOIN_COOLDOWN_HOURS, CODE_USES. */
   limits?: Record<string, unknown>;
+  /** Zoom and Google app credentials, for Huddle-made meetings. Without them, hosts' agents make the links. */
+  meetings?: MeetingConfig;
 }
 export type Handler = (req: Request, info?: { ip?: string }) => Promise<Response>;
 
@@ -79,6 +82,7 @@ function limited(key: string, perMinute: number) {
 export function makeApp(opts: AppOptions): Handler {
   configure(opts.limits ?? {}, opts.publicUrl);
   const { store, png } = opts;
+  const meet = opts.meetings?.zoom || opts.meetings?.google ? makeMeetings(opts.meetings, store) : undefined;
   const pngCache = new Map<string, Uint8Array>();
   const cachedPng = async (key: string, svg: () => string, width: number) => {
     const hit = pngCache.get(key);
@@ -89,7 +93,7 @@ export function makeApp(opts: AppOptions): Handler {
     return out;
   };
 
-  return async (req, info) => {
+  const handle: Handler = async (req, info) => {
     const u = new URL(req.url);
     const base = (opts.publicUrl ?? u.origin).replace(/\/$/, "");
     const url: PublicUrl = (p) => base + p;
@@ -157,7 +161,7 @@ export function makeApp(opts: AppOptions): Handler {
         const me = key ? store.tx((db) => userByToken(db, key)?.id) : undefined;
         if (!me) return json({ error: "Unknown or missing Huddle key." }, 401);
         if (method !== "POST") return json({ error: "POST only (stateless server)." }, 405);
-        const server = buildServer({ store, userId: me, url, png });
+        const server = buildServer({ store, userId: me, url, png, settle: meet && (() => meet.reconcile(url)), makesFor: meet?.makesFor });
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         await server.connect(transport);
         try {
@@ -318,7 +322,28 @@ export function makeApp(opts: AppOptions): Handler {
         const withFlash = (s: string) => (fl ? s.replace(/(<header[\s\S]*?<\/header>)/, `$1<div class="wrap"><div class="flash${fl.bad ? " bad" : ""}">${fl.text.replace(/[<>&]/g, "")}</div></div>`) : s);
 
         if (path === "/me" && method === "GET")
-          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6) }))));
+          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
+        // Connect Zoom or Google so Huddle can make meeting links (see meetings.ts).
+        if ((m = path.match(/^\/me\/(connect|disconnect)\/([a-z]+)(\/callback)?$/))) {
+          const [, verb, prov, back] = m;
+          if (!meet?.isEnabled(prov)) return page(messagePage("Not set up", "Connecting that isn't set up on this Huddle."), 404);
+          const uid = tx((_, me) => me!.id);
+          if (verb === "connect" && method === "GET" && !back) {
+            const s = meet.start(prov, uid, base);
+            cookie("ho", s.cookie, 600);
+            return redirect(s.location);
+          }
+          if (verb === "connect" && method === "GET" && back) {
+            const r = await meet.finish(prov, uid, base, u.searchParams, jar.ho);
+            cookie("ho", "", 0);
+            return flash(r.text, !r.ok), redirect("/me#calls");
+          }
+          if (verb === "disconnect" && method === "POST" && !back) {
+            await meet.disconnect(prov, uid);
+            return flash(`${prov === "zoom" ? "Zoom" : "Google"} disconnected. Links Huddle already made still work.`), redirect("/me#calls");
+          }
+          return text("Not found", 404);
+        }
         if (path === "/me/ack" && method === "POST") return tx((db, me) => ack(db, me!, pending(db, me!).map((x) => x.id))), redirect("/me");
         if (path === "/me/code" && method === "POST") return tx((db, me) => rotateCode(db, me!)), flash("New code made. The old QR no longer works."), redirect("/me");
         if (path === "/me/tz" && method === "POST") {
@@ -625,6 +650,17 @@ export function makeApp(opts: AppOptions): Handler {
       console.error(e);
       return html(messagePage("Something broke", "Sorry, that's on us. Try again in a moment."), 500);
     }
+  };
+
+  // Anything that changed an event may need its Huddle-made Zoom meeting or Meet made, moved or
+  // deleted: settle that before answering, so the page or agent sees the link.
+  return async (req, info) => {
+    const res = await handle(req, info);
+    if (meet && req.method === "POST") {
+      const base = (opts.publicUrl ?? new URL(req.url).origin).replace(/\/$/, "");
+      await meet.reconcile((p) => base + p);
+    }
+    return res;
   };
 }
 

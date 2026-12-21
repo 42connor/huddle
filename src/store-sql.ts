@@ -1,5 +1,5 @@
 // Production store: SQLite inside one Durable Object. Every record is a row (users, friendships,
-// events, inbox items, sessions), kept in memory and written back after each tx, only the rows
+// events, inbox items, sessions, connected accounts), kept in memory and written back after each tx, only the rows
 // that changed. The Durable Object runs one request at a time, so this is as safe as the file store.
 import { emptyDB, upgrade, type DB, type Store } from "./store.js";
 
@@ -8,8 +8,8 @@ export interface Sql {
   exec(query: string, ...bindings: unknown[]): { toArray(): Record<string, unknown>[] };
 }
 
-type Kind = "users" | "friendships" | "events" | "inbox" | "sessions";
-const KINDS: Kind[] = ["users", "friendships", "events", "inbox", "sessions"];
+type Kind = "users" | "friendships" | "events" | "inbox" | "sessions" | "accounts";
+const KINDS: Kind[] = ["users", "friendships", "events", "inbox", "sessions", "accounts"];
 const keyOf = (k: Kind, x: any): string =>
   k === "friendships" ? `${k}:${x.a}:${x.b}` : k === "sessions" ? `${k}:${x.hash}` : `${k}:${x.id}`;
 
