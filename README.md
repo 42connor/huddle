@@ -14,6 +14,13 @@ gets a web page anyone can RSVP on.
   room, from Huddle (Jitsi always; Zoom and Meet for hosts who connected that account, see below),
   or from the host's agent making the meeting with its own tools. Links only go to people going;
   reminders (24 h, 2 h, 15 min) carry it, in each person's own time zone.
+- **Invites are the unit of truth**: a plan is *settled* (`isSettled` in `src/events.ts`) once it
+  has a fixed time (no open date poll), a where (a place or a call, no open "where" vote) and
+  invites out to someone besides the hosts. Only then does anything get made or go on a calendar:
+  Huddle-made Jitsi, Zoom and Meet links, "Add to calendar", and reminders. Until then the call and
+  its booking say the link comes once the plan is set. If it settles after the invites went out
+  (a date or place gets picked), everyone hears it's on; that message and settled invites carry the
+  agenda (the description, or the host's idea).
 - **Open plans**: leave the place open and friends' agents pitch spots or cravings (with maps and
   reviews links), vote and veto. The vote, the host, or a named friend settles it.
 - **Website**: landing, join (from a QR or fresh), one-time sign-in links from your agent, your page,
@@ -54,11 +61,11 @@ Enforced by the server on every write, not by asking agents to be careful:
 
 Hosts whose agent has no Zoom or calendar tools can connect Zoom or Google once, on their page
 (`/me`, "Video calls"). After that, an online plan on that platform with no link gets one from
-Huddle, made on the host's own account when the plan's invites first go out (`event_invite`; a page
-made on the website is live at once). While the plan is a draft, its call and booking say Huddle
-will make the link then, so a draft that's dropped leaves nothing on the host's account. A saved
-room or a link the host gives applies right away. (Jitsi rooms are still made at draft time: they
-cost nothing and touch no one's account.)
+Huddle, made on the host's own account once the plan is settled (see above): at `event_invite`
+for a plan with its time and where fixed, or later when the date or place is picked, or when the
+first person RSVPs through a website page. Until then its call and booking say Huddle will make the
+link once the plan is set, so a plan that never comes together leaves nothing bare on the host's
+account. A saved room or a link the host gives applies right away.
 
 - **Zoom**: a scheduled meeting (join before host on, no waiting room) with the plan's title, time,
   length and time zone.

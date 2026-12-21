@@ -4,7 +4,7 @@
 import { THEMES, type DB, type EventRec, type Invite, type User } from "./store.js";
 import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
-import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, placeFor, type PublicUrl } from "./events.js";
+import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
@@ -605,7 +605,7 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 <p class="kicker">${amHost ? "You're hosting" : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
 <h1>${esc(ev.title)}</h1>
 <div class="facts">
-<div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${!ev.dateTbd && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
+<div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${isSettled(ev) && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
 ${online ? `<div class="fact"><b>On ${esc(online.on)}</b>${online.how ? `<span style="display:block">${esc(online.how)}</span>` : ""}${online.url ? `<a class="btn sm" href="${esc(online.url)}" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none;color:#fff">Join on ${esc(online.on)}</a>` : `<span style="display:block">${esc(online.link ?? "")}</span>`}</div>` : ""}
 ${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">Pitch a spot</a></div>` : place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place.address)}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}</div>` : ""}
 <div class="fact row" style="gap:8px">${hosts.map((h) => avatar(h.name, h.photoId)).join("")}<span>Hosted by ${hosts.map((h) => `<a href="/@${esc(h.username)}">${esc(h.name)}</a>`).join(" and ")}</span></div>

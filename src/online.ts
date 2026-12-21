@@ -10,11 +10,10 @@
 // and vetoes. Whoever the host chose settles it: the top pick when the vote closes, the host, or a
 // friend ("let Sam pick"). The tally hands the decider's agent everyone's food preferences,
 // favourite spots and rough area, so it can find a compromise with its own maps and reviews tools.
-import { randomBytes } from "node:crypto";
 import { CALL_PLATFORMS, fail, id, type Actor, type Call, type CallPlatform, type DB, type EventRec, type PlaceIdea, type Poll, type PollOption, type User } from "./store.js";
 import { safeUrl } from "./guard.js";
 import { findFriend, firstName, iso, liveLocation, norm, queue, userById } from "./social.js";
-import { fmt, guestName, guestOf, hostIds, isHost, notifyGuests, type PublicUrl } from "./events.js";
+import { fmt, guestName, guestOf, hostIds, isHost, isSettled, notifyGuests, settle, type PublicUrl } from "./events.js";
 
 const HOUR = 3_600_000;
 
@@ -67,7 +66,7 @@ export function makeCall(me: User, p: CallInput | null, prev?: Call): Call | und
   if (p.url) (call.url = callUrl(p.platform, p.url)), (call.source = "host");
   else if (same?.url) (call.url = same.url), (call.source = same.source);
   else if (me.rooms[p.platform]) (call.url = me.rooms[p.platform]), (call.source = "room");
-  else if (p.platform === "jitsi") (call.url = `https://meet.jit.si/Huddle-${randomBytes(9).toString("hex")}`), (call.source = "huddle");
+  // A Huddle-made Jitsi room (like a Zoom or Meet) waits until the plan is settled: see settle in events.ts.
   return call;
 }
 
@@ -80,7 +79,7 @@ export function syncCallBooking(ev: EventRec) {
     const account = m && (m.provider === "zoom" ? "Zoom" : "Google");
     const failed = m?.error ? ` (Huddle couldn't make it on the connected ${account} account: ${m.error})` : "";
     const what = huddleWaits(ev)
-      ? `Nothing to do: Huddle makes the ${meta.label} link for ${ev.title} on the host's connected ${account} when the invites go out${ev.dateTbd ? " and the date is set" : ""}.`
+      ? `Nothing to do: Huddle makes the ${meta.label} link for ${ev.title}${ev.call.platform === "jitsi" ? "" : ` on the host's connected ${account}`} once the plan is set (a fixed time, where, and invites out).`
       : `${meta.make} for ${ev.title} (${ev.dateTbd ? "once the date is set" : fmt(ev.startsAt, ev.tz)}), then save it with event_update online.url.${failed}`;
     if (b) Object.assign(b, { what, status: "todo" });
     else ev.bookings.unshift({ id: id("bk_call"), what, when: "now", needsApproval: false, status: "todo" });
@@ -93,7 +92,8 @@ export function syncCallBooking(ev: EventRec) {
 export const callLabel = (c: Call) => PLATFORMS[c.platform].label;
 
 /** A draft whose Zoom or Meet Huddle will make on the host's connected account once the invites go out. */
-const huddleWaits = (ev: EventRec) => !!ev.meeting?.waiting && !!ev.call && !ev.call.url && (ev.meeting.provider === "zoom" ? "zoom" : "meet") === ev.call.platform;
+const huddleWaits = (ev: EventRec) =>
+  !!ev.call && !ev.call.url && ((ev.call.platform === "jitsi" && !isSettled(ev)) || (!!ev.meeting?.waiting && (ev.meeting.provider === "zoom" ? "zoom" : "meet") === ev.call.platform));
 
 /** What an agent or page sees: the link only for hosts and people going. */
 export function callView(ev: EventRec, canSee: boolean) {
@@ -104,7 +104,7 @@ export function callView(ev: EventRec, canSee: boolean) {
     on: callLabel(c),
     how: c.how,
     url: canSee ? c.url : undefined,
-    link: !c.url ? (huddleWaits(ev) ? "Huddle makes the link when the invites go out; it'll be here and in reminders." : "The host's agent is making the link; it'll be here and in reminders.") : canSee ? undefined : "Shown once you're going.",
+    link: !c.url ? (huddleWaits(ev) ? "Huddle makes the link once the plan is set (a fixed time, where, and invites out); it'll be here and in reminders." : "The host's agent is making the link; it'll be here and in reminders.") : canSee ? undefined : "Shown once you're going.",
   };
 }
 
@@ -292,6 +292,7 @@ export function pickWhere(db: DB, ev: EventRec, me: User | undefined, p: { pick?
   if (!me) queue(db, { userId: ev.hostId, key: `event:${ev.id}:where:${poll.id}:picked`, kind: "event", urgent: false, title: `${ev.title}: it's ${opt.label}`, text: line, say: specific ? line : `${line.replace(/; .*$/, ".")} Want me to find the exact spot and book it?`, eventId: ev.id, data: { page: url(`/e/${ev.id}`) } });
   ev.posts.push({ id: id("po"), by: `u:${by.id}`, name: by.name, kind: "update", text: `Where: ${opt.label}${opt.place?.address ? `, ${opt.place.address}` : ""}.`, at: iso(), replies: [], reactions: {} });
   ev.updatedAt = iso();
+  settle(db, ev);
   return { picked: opt.label, place: ev.place };
 }
 

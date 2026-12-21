@@ -5,7 +5,7 @@
 import { fail, id, type Actor, type DB, type EventRec, type Invite, type Poll, type User } from "./store.js";
 import { DAYS, dayIdx, firstName, iso, norm, queue, userById } from "./social.js";
 import { postBudget } from "./guard.js";
-import { actorOf, capOf, fmt, guestName, guestOf, heads, hostIds, isHost, notifyGuests, promote, type PublicUrl } from "./events.js";
+import { actorOf, capOf, fmt, guestName, guestOf, heads, hostIds, isHost, notifyGuests, promote, settle, type PublicUrl } from "./events.js";
 
 export const REACTIONS = ["❤️", "🔥", "😂", "🙌", "👀", "🎉"];
 
@@ -167,6 +167,7 @@ export function pickOption(db: DB, ev: EventRec, me: User, pollId: string, optio
   }
   notifyGuests(db, ev, me, `poll:${poll.id}:picked`, { title: `${ev.title}: ${poll.kind === "date" ? "date's set" : poll.q}`, text: `${opt.label}`, say: poll.kind === "date" ? `${ev.title} is set for ${opt.label}.` : `${firstName(me)} picked "${opt.label}" for ${ev.title}.` });
   ev.posts.push({ id: id("po"), by: `u:${me.id}`, name: me.name, kind: "update", text: poll.kind === "date" ? `It's ${opt.label}.` : `${poll.q} ${opt.label}.`, at: iso(), replies: [], reactions: {} });
+  settle(db, ev);
   return { poll, option: opt };
 }
 

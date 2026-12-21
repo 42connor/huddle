@@ -1,9 +1,9 @@
 // Huddle-made Zoom meetings and Google Meet links, on the host's own account.
 //
 // A person can connect Zoom or Google on their Huddle page (OAuth, once). After that, when they host
-// an online plan on that platform without a link, Huddle makes the meeting itself once the plan's
-// invites first go out (a draft only says it will, so an abandoned draft leaves nothing on their
-// account), and keeps it in step: a new time or title updates it, a cancelled event or a changed
+// an online plan on that platform without a link, Huddle makes the meeting itself once the plan is
+// settled (isSettled in events.ts: a fixed time, a where, and invites out; until then the plan only
+// says it will, so nothing bare lands on their account), and keeps it in step: a new time or title updates it, a cancelled event or a changed
 // call deletes it. Without a
 // connected account (or with the app credentials unset) nothing here runs, and the host's agent
 // makes the link with its own tools, as before.
@@ -19,7 +19,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { PROVIDERS, secret, type Account, type CallPlatform, type DB, type EventRec, type Meeting, type Provider, type Store } from "./store.js";
 import { rememberSecret, secretHash } from "./guard.js";
 import { callLabel, callUrl, syncCallBooking } from "./online.js";
-import { notifyGuests, type PublicUrl } from "./events.js";
+import { isSettled, notifyGuests, type PublicUrl } from "./events.js";
 import { iso, queue, userById } from "./social.js";
 
 export interface MeetingConfig {
@@ -245,7 +245,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
     if (i < 0 || !ev.call) return;
     const label = callLabel(ev.call);
     ev.steps[i] = huddle
-      ? `Huddle makes the ${label} link on your person's connected ${PROVIDER_LABEL[PROVIDER_OF[ev.call.platform]!]} when you send the invites; everyone going gets it in their reminders.`
+      ? `Huddle makes the ${label} link on your person's connected ${PROVIDER_LABEL[PROVIDER_OF[ev.call.platform]!]} once the plan is set (a fixed time, where, and invites out); everyone going gets it in their reminders.`
       : `Make the ${label} link with your own tools and save it with event_update online.url; everyone going gets it in their reminders.`;
   }
 
@@ -272,7 +272,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
       // Still a draft: only say Huddle will make it. Drop that note once it no longer applies.
       if (m?.waiting) {
         if (wanted && prov === m.provider && m.userId === ev.hostId) {
-          if (ev.status === "draft") continue;
+          if (!isSettled(ev)) continue;
         } else {
           ev.meeting = undefined;
           syncCallBooking(ev);
@@ -284,7 +284,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
         else if (acc!.connectedAt <= m.at) continue;
       }
       if (!wanted) continue;
-      if (ev.status === "draft") {
+      if (!isSettled(ev)) {
         if (!ev.meeting) {
           ev.meeting = { provider: prov!, userId: ev.hostId, waiting: true, at: iso() };
           syncCallBooking(ev);
@@ -292,7 +292,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
         }
         continue;
       }
-      if (!ev.dateTbd) return { kind: "create", evId: ev.id, provider: prov!, userId: ev.hostId, platform: c!.platform, want: shape(ev), tz: ev.tz };
+      return { kind: "create", evId: ev.id, provider: prov!, userId: ev.hostId, platform: c!.platform, want: shape(ev), tz: ev.tz };
     }
     return undefined;
   }

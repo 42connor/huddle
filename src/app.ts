@@ -6,7 +6,7 @@ import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/
 import { buildServer, applyProfile } from "./server.js";
 import { CALL_PLATFORMS, hashToken, secret, UserError, type CallPlatform, type Blob, type DB, type EventRec, type Invite, type Store, type User } from "./store.js";
 import { ack, cleanList, connect, createUser, endSession, friendIds, liveCode, newSession, pending, rotateCode, userByCode, userById, userBySession, userByToken, validTz } from "./social.js";
-import { discover, fmt, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
+import { discover, fmt, isSettled, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
 import { addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
 import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
@@ -204,7 +204,8 @@ export function makeApp(opts: AppOptions): Handler {
       if ((m = path.match(/^\/e\/([\w-]+)\.ics$/))) {
         const out = tx((db, me) => {
           const ev = db.events.find((e) => e.id === m![1]);
-          if (!ev) return undefined;
+          // Nothing goes on a calendar until the plan is settled (time, where, invites out).
+          if (!ev || !isSettled(ev)) return undefined;
           const w = whoFor(db, ev, me, jar);
           const going = isHost(ev, w.user?.id) || w.guest?.status === "yes";
           const place = placeFor(ev, going);

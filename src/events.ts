@@ -4,6 +4,7 @@
 // RSVP (unless it's invite-only), with +1s, questions, a capacity and waitlist, and the host's
 // approval if they want it. Huddle never books or pays for anything: it hands the host's agent a
 // booking checklist to do with its own apps, and the agent asks its human first.
+import { randomBytes } from "node:crypto";
 import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Post, type RSVP, type Theme, type User } from "./store.js";
 import { areFriends, DAYS, dayIdx, DEFAULT_TZ, findFriend, firstName, friendship, friendIds, iso, norm, queue, suggest, tzOf, userById } from "./social.js";
 import { safeUrl } from "./guard.js";
@@ -271,7 +272,6 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
   if (src?.call?.source === "huddle") ev.call = makeCall(me, { platform: src.call.platform, how: src.call.how });
   applySettings(db, me, ev, { ...p, title: undefined });
   ev.bookings = ev.call && !ev.place && !ev.area && !p.placeTbd ? [] : bookingsFor(k.kind, target, ev);
-  syncCallBooking(ev);
   if (p.placeTbd) openWhere(db, ev, me, p.placeTbd);
   if (options.length > 1)
     ev.polls.push({
@@ -290,9 +290,14 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     shortlist.length > target ? `If someone says no or doesn't answer, the next on the list gets asked: ${shortlist.slice(target, target + 4).map((x) => firstName(userById(db, x))).join(", ")}.` : "There's no one left on the list to backfill with; share the page link for more.",
     ev.dateTbd ? "Guests vote on the date; pick one with event_poll once the votes are in." : `RSVPs close ${fmt(ev.rsvpBy, ev.tz)}.`,
     ...(ev.placeTbd ? ["Where is open: guests' agents pitch spots and vote with event_pitch. Check the tally (events) and settle it with event_pitch pick, unless the vote decides."] : []),
-    ...(ev.call && !ev.call.url ? [`Make the ${callLabel(ev.call)} link with your own tools and save it with event_update online.url; everyone going gets it in their reminders.`] : []),
+    ...(ev.call && !ev.call.url
+      ? [ev.call.platform === "jitsi"
+          ? `Huddle makes the Jitsi link once the plan is set (a fixed time, where, and invites out); everyone going gets it in their reminders.`
+          : `Make the ${callLabel(ev.call)} link with your own tools and save it with event_update online.url; everyone going gets it in their reminders.`]
+      : []),
     "Do the 'now' bookings, then the rest once the headcount is in. Ask before anything that costs money.",
   ];
+  settle(db, ev);
   db.events.push(ev);
   return { ev, kind: k.kind, ranked: ranked.slice(0, shortlist.length) };
 }
@@ -322,6 +327,45 @@ export function advise(db: DB, ev: EventRec, u: User) {
 
 export const fmt = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz });
 export const fmtTime = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
+// ---------- settled: invites are the unit of truth ----------
+
+/**
+ * A plan is settled once it has a fixed time (no open date poll), a where (a place, or a call or
+ * stream, and no open "where" vote) and invites out to at least one person besides the hosts. Before
+ * that there may be no time, place or crew, so nothing goes on anyone's calendar or account:
+ * Huddle-made calls (Jitsi, Zoom, Meet), the calendar file and reminders all wait for this.
+ */
+export function isSettled(ev: EventRec) {
+  return ev.status !== "draft" && !ev.dateTbd && !ev.placeTbd && !!(ev.place || ev.call) && ev.invites.some((i) => i.status !== "declined" && i.status !== "requested" && !(i.userId && isHost(ev, i.userId)));
+}
+
+/** What it's about, for the invite or "it's on" message: the description, else what the host asked for. */
+export const agendaOf = (ev: EventRec) => (ev.description || ev.idea)?.trim().replace(/\s+/g, " ").slice(0, 280) || undefined;
+
+/**
+ * After anything that can settle a plan (invites, a picked date or place, an edit, an RSVP): make a
+ * Huddle Jitsi room if it's due, keep the call's booking current, and the first time the plan is
+ * settled after its invites went out, tell everyone it's on, with the agenda.
+ */
+export function settle(db: DB, ev: EventRec, announce = true) {
+  const ok = isSettled(ev);
+  if (ok && ev.call?.platform === "jitsi" && !ev.call.url) {
+    ev.call.url = `https://meet.jit.si/Huddle-${randomBytes(9).toString("hex")}`;
+    ev.call.source = "huddle";
+    ev.steps = ev.steps.filter((s) => !/Huddle makes the Jitsi link/.test(s));
+  }
+  if (ok && !ev.settledAt) {
+    ev.settledAt = iso();
+    if (announce) {
+      const host = userById(db, ev.hostId);
+      const agenda = agendaOf(ev);
+      const line = `${ev.title} is on: ${whenWhere(ev)}.${agenda ? ` The plan: ${agenda}` : ""}`;
+      notifyGuests(db, ev, host, "on", { title: `It's on: ${ev.title}`, text: line, say: line });
+    }
+  }
+  syncCallBooking(ev);
+}
+
 /** "Fri, Dec 26, 6:00 PM at Kaze Sushi", "… on Discord", "… where TBD": in the reader's own time zone. */
 export const whenWhere = (ev: EventRec, u?: User) =>
   `${ev.dateTbd ? "date TBD" : timeFor(ev, ev.startsAt, u)}${ev.placeTbd ? ", place TBD" : ev.place ? ` at ${ev.place.name}` : ev.area ? ` in ${ev.area}` : ""}${ev.call ? `${ev.place || ev.area ? " and" : ""} on ${callLabel(ev.call)}` : ""}`;
@@ -342,7 +386,7 @@ function inviteOne(db: DB, ev: EventRec, uid: string, wave: number, source: "wav
     kind: "invite",
     urgent: !ev.dateTbd && +new Date(ev.rsvpBy) - Date.now() < 6 * HOUR,
     title: `${host.name} invited you: ${ev.title}`,
-    text: `${ev.title}, ${whenWhere(ev, u)}.${ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : ""}${ev.dateTbd ? "" : ` Answer by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
+    text: `${ev.title}, ${whenWhere(ev, u)}.${isSettled(ev) && agendaOf(ev) ? ` The plan: ${agendaOf(ev)}` : ""}${ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : ""}${ev.dateTbd ? "" : ` Answer by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
     eventId: ev.id,
     fromId: host.id,
     say: inviteSay(db, ev, u),
@@ -365,6 +409,7 @@ export function inviteSay(db: DB, ev: EventRec, u: User) {
   const names = [...going.map(firstName), ...(others ? [`${others} other${others === 1 ? "" : "s"}`] : [])];
   return [
     `Yo, ${firstName(host)} invited you to ${ev.title}, ${whenWhere(ev, u)}.`,
+    isSettled(ev) && agendaOf(ev) ? `The plan: ${agendaOf(ev)}${/[.!?]$/.test(agendaOf(ev)!) ? "" : "."}` : "",
     poll ? `They're picking a date: ${poll.options.map((o) => o.label.replace(/,? \d+:\d+.*$/, "")).join(", ")}.` : "",
     where ? `Where's up for grabs${where.options.length ? `: ${where.options.slice(0, 3).map((o) => o.label).join(", ")} pitched so far` : ""}. What are you feeling?` : "",
     names.length ? `${names.join(", ")} ${names.length === 1 && !others ? "is" : "are"} in${c.left <= 5 ? `, ${c.left} spot${c.left === 1 ? "" : "s"} left` : ""}.` : `You're one of the first asked.`,
@@ -415,6 +460,7 @@ export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, a
   if (!ev.shortlist.length && !add.length) fail("There's no one to invite yet. Connect with friends first (share your QR), or share the page link.");
   const sent = [...direct, ...refill(db, ev, url)];
   ev.updatedAt = iso();
+  settle(db, ev, false); // the invites themselves say it's on
   return { ev, sent };
 }
 
@@ -543,6 +589,7 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
     const item = db.inbox.find((x) => x.userId === ev.hostId && x.key === `rsvp:${ev.id}:${g!.id}`);
     if (item) item.say += ` I asked ${backfilled.map((i) => firstName(userById(db, i.userId!))).join(", ")} instead.`;
   }
+  settle(db, ev);
   return { ev, inv: g, backfilled };
 }
 
@@ -604,7 +651,8 @@ export function sweep(db: DB, url: PublicUrl) {
       else if (changed) refill(db, ev, url);
     }
     const start = +new Date(ev.startsAt);
-    const live = (ev.status === "locked" || ev.status === "inviting") && !ev.dateTbd;
+    if (!ev.settledAt && (ev.status === "locked" || ev.status === "inviting")) settle(db, ev);
+    const live = (ev.status === "locked" || ev.status === "inviting") && isSettled(ev);
     const going = [...hostIds(ev), ...ev.invites.filter((i) => i.status === "yes" && i.userId).map((i) => i.userId!)];
     // Reminders go to everyone going, hosts included: what it is, when (in their own time), where,
     // and for online plans how to join, with the link.
@@ -710,13 +758,13 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
     else if (b.what) ev.bookings.push({ id: id("bk"), what: b.what, when: b.when ?? "now", needsApproval: b.needsApproval ?? false, status: b.status ?? "todo", ref: b.ref, url: b.url, note: b.note });
     else fail(`No booking with id ${b.id}.`);
   }
-  syncCallBooking(ev);
   if (p.placeTbd) {
     const poll = openWhere(db, ev, me, p.placeTbd);
     ev.place = undefined;
     const t = tally(db, ev, poll);
     notifyGuests(db, ev, me, `where:${poll.id}`, { title: `${ev.title}: where should we go?`, text: `${firstName(me)} wants everyone's take on where to go. ${t.decides}.`, say: `${firstName(me)} wants to figure out where to go for ${ev.title} together${poll.options.length ? `: ${poll.options.map((o) => o.label).join(", ")} so far` : ""}. What are you feeling?`, who: ["yes", "maybe", "pending"] });
   }
+  if (!p.cancel) settle(db, ev);
   if (ev.call?.url && !hadLink && ev.status !== "draft")
     notifyGuests(db, ev, me, "call", { title: `${ev.title}: join link`, text: `${callLabel(ev.call)}: ${ev.call.url}`, say: `The ${callLabel(ev.call)} link for ${ev.title} is in: ${ev.call.url}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ["yes", "maybe"] });
   const note = p.note?.trim().slice(0, 280);

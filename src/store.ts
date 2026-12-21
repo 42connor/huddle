@@ -62,7 +62,7 @@ export interface Meeting {
   startsAt?: string;
   endsAt?: string;
   error?: string;
-  /** The plan is still a draft: Huddle makes the meeting when its invites first go out. */
+  /** The plan isn't settled yet: Huddle makes the meeting once it is (isSettled in events.ts). */
   waiting?: boolean;
   at: string;
 }
@@ -329,6 +329,8 @@ export interface EventRec {
   bring: BringItem[];
   photos: Photo[];
   reminded: string[]; // which reminders went out: "24h", "2h", "15m", "after"
+  /** When the plan first had a fixed time, a where and invites out (see isSettled in events.ts). */
+  settledAt?: string;
   createdAt: string;
   updatedAt: string;
 }
