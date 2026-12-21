@@ -2,7 +2,7 @@
 // Muse (or any agent) calls this when it wakes, folds the lines into its own daily brief or
 // chat, then acks what it delivered.
 import type { DB, User } from "./store.js";
-import { advise, counts, discover, headsUp, guestOf, hostIds, inviteSay, isHost, myEvents, whenWhere, type PublicUrl } from "./events.js";
+import { advise, counts, discover, headsUp, guestOf, hostIds, inviteSay, isHost, isSettled, myEvents, whenWhere, type PublicUrl } from "./events.js";
 import { firstName, friendIds, iso, pending, queue, tzOf, userById } from "./social.js";
 
 const HOUR = 3_600_000;
@@ -44,7 +44,7 @@ export function briefing(db: DB, me: User, url: PublicUrl) {
     }
 
   const soon = myEvents(db, me)
-    .filter((e) => e.status !== "draft" && !e.dateTbd && +new Date(e.startsAt) - Date.now() < 36 * HOUR && +new Date(e.startsAt) > Date.now())
+    .filter((e) => isSettled(e) && +new Date(e.startsAt) - Date.now() < 36 * HOUR && +new Date(e.startsAt) > Date.now())
     .filter((e) => isHost(e, me.id) || guestOf(e, me.id)?.status === "yes")
     .map((e) => {
       const going = [...hostIds(e), ...e.invites.filter((i) => i.status === "yes" && i.userId).map((i) => i.userId!)].filter((x) => x !== me.id).map((x) => firstName(userById(db, x)));

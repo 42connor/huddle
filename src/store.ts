@@ -31,6 +31,42 @@ export interface Call {
   source?: "room" | "huddle" | "host";
 }
 
+/** Accounts a person connects on the website so Huddle can make meetings for them. */
+export const PROVIDERS = ["zoom", "google"] as const;
+export type Provider = (typeof PROVIDERS)[number];
+
+/**
+ * A connected Zoom or Google account. The refresh token is sealed (AES-GCM, bound to this person and
+ * provider) and never leaves the server; `hashes` lets the secret check spot it if it ever turns up
+ * in text. Only the person sees which account is connected.
+ */
+export interface Account {
+  id: string; // `${userId}:${provider}`
+  userId: string;
+  provider: Provider;
+  email?: string;
+  sealed: string;
+  hashes: string[];
+  connectedAt: string;
+}
+
+/** A meeting Huddle made on the host's own Zoom or Google Calendar, and what it was last set to. */
+export interface Meeting {
+  provider: Provider;
+  /** Whose account it lives on. */
+  userId: string;
+  /** The provider's id. Missing when making it failed (error says why). */
+  ref?: string;
+  url?: string;
+  title?: string;
+  startsAt?: string;
+  endsAt?: string;
+  error?: string;
+  /** The plan isn't settled yet: Huddle makes the meeting once it is (isSettled in events.ts). */
+  waiting?: boolean;
+  at: string;
+}
+
 export interface Location {
   area: string; // "Mission, SF" - what friends see
   lat?: number; // rounded to 2 decimals (~1 km) before it is stored
@@ -273,6 +309,8 @@ export interface EventRec {
   placeShown: "all" | "name" | "going";
   /** The call's join link: everyone who can open the page (all), or only people who said yes or maybe (going). */
   linkShown: "all" | "going";
+  /** A Zoom meeting or Meet that Huddle made on the host's account for `call`. */
+  meeting?: Meeting;
   budgetPerPerson?: number;
   /** How many people the host's agent tries to get through invite waves, not counting hosts. */
   target: number;
@@ -301,6 +339,8 @@ export interface EventRec {
   bring: BringItem[];
   photos: Photo[];
   reminded: string[]; // which reminders went out: "24h", "2h", "15m", "after"
+  /** When the plan first had a fixed time, a where and invites out (see isSettled in events.ts). */
+  settledAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -340,9 +380,10 @@ export interface DB {
   events: EventRec[];
   inbox: InboxItem[];
   sessions: Session[];
+  accounts: Account[];
 }
 
-export const emptyDB = (): DB => ({ version: 2, users: [], friendships: [], events: [], inbox: [], sessions: [] });
+export const emptyDB = (): DB => ({ version: 2, users: [], friendships: [], events: [], inbox: [], sessions: [], accounts: [] });
 
 export interface Blob {
   type: string;
@@ -361,6 +402,7 @@ export interface Store {
 export function upgrade(db: DB): DB {
   db.version = 2;
   db.sessions ??= [];
+  db.accounts ??= [];
   for (const u of db.users) {
     u.spots ??= [];
     u.prompts ??= [];

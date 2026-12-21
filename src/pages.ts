@@ -5,7 +5,7 @@ import { THEMES, type DB, type EventRec, type Invite, type User } from "./store.
 import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
 import { requestCard, requestSummary } from "./requests.js";
-import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, placeFor, seesLink, type PublicUrl } from "./events.js";
+import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
@@ -631,7 +631,7 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 <p class="kicker">${amHost ? "You're hosting" : ev.tagAlong ? `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "are" : "is"} going. Tag along if you're around` : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
 <h1>${esc(ev.title)}</h1>
 <div class="facts">
-<div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${!ev.dateTbd && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
+<div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${isSettled(ev) && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
 ${online ? `<div class="fact"><b>On ${esc(online.on)}</b>${online.how ? `<span style="display:block">${esc(online.how)}</span>` : ""}${online.url ? `<a class="btn sm" href="${esc(online.url)}" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none;color:#fff">Join on ${esc(online.on)}</a>` : `<span style="display:block">${esc(online.link ?? "")}</span>`}</div>` : ""}
 ${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">Pitch a spot</a></div>` : place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place.address)}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}</div>` : ""}
 <div class="fact row" style="gap:8px">${hosts.map((h) => avatar(h.name, h.photoId)).join("")}<span>Hosted by ${hosts.map((h) => `<a href="/@${esc(h.username)}">${esc(h.name)}</a>`).join(" and ")}</span></div>
@@ -734,7 +734,21 @@ ${editing ? `<form method="post" action="/e/${esc(ev!.id)}/poster" enctype="mult
 
 // ---------- you ----------
 
-export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string } }) {
+/** Zoom / Google accounts the person can connect so Huddle makes meeting links for them. */
+export interface CallAccount {
+  provider: string;
+  label: string;
+  makes: string;
+  connected: boolean;
+  email?: string;
+}
+
+function callAccounts(list: CallAccount[]) {
+  return `<section class="sec" id="calls"><h2>Video calls</h2><p class="muted">Connect an account and Huddle makes the link for your online plans on it, and moves or cancels it when the plan changes. Only you see which account is connected; your agent and friends never see your sign-in.</p>
+${list.map((a) => `<div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:center;margin-top:12px"><span style="flex:1;min-width:0"><b>${esc(a.label)}</b><br><span class="muted">${a.connected ? `Connected${a.email ? ` as ${esc(a.email)}` : ""}. Huddle makes ${esc(a.makes)}.` : `Huddle can make ${esc(a.makes)}.`}</span></span>${a.connected ? `<form method="post" action="/me/disconnect/${esc(a.provider)}" data-confirm="Disconnect ${esc(a.label)}? Links Huddle already made keep working." style="flex-shrink:0"><button class="btn sm alt">Disconnect</button></form>` : `<a class="btn sm" style="flex-shrink:0" href="/me/connect/${esc(a.provider)}">Connect ${esc(a.label)}</a>`}</div>`).join("")}</section>`;
+}
+
+export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[] }) {
   const { db, me, url } = d;
   const friends = friendIds(db, me.id).map((f) => userById(db, f)).sort((a, b) => a.name.localeCompare(b.name));
   const card = (ev: EventRec) => {
@@ -757,6 +771,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Friends</h2>${friends.length ? `<div class="guests">${friends.map((f) => `<a href="/@${esc(f.username)}">${avatar(f.name, f.photoId)}${esc(firstName(f))}</a>`).join("")}</div>` : `<p class="muted">Show friends your card below and they're one scan away.</p>`}</section>
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
+${d.calls?.length ? callAccounts(d.calls) : ""}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 <section class="sec"><form method="post" action="/logout"><button class="btn sm alt">Sign out</button></form></section>
 </main>`,
