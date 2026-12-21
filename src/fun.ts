@@ -39,12 +39,13 @@ export function drawStraws(db: DB, ev: EventRec, me: User, p: { for: string; opt
     const pool = goingMembers(db, ev);
     if (pool.length < 2) fail("Straws need at least two people going.");
     winner = drawOne(pool);
-    result = winner.name;
+    result = pool.filter((u) => firstName(u) === firstName(winner!)).length > 1 ? winner.name : firstName(winner);
   }
   const text = options.length ? `🎲 Random pick for ${what}: ${result} (from ${options.join(", ")})` : `🎲 Drew straws for ${what}: ${result}`;
   ev.posts.push({ id: id("po"), by: `u:${me.id}`, name: me.name, kind: "update", text, at: iso(), replies: [], reactions: {} });
   const key = `draw:${id("dr")}`;
-  notifyGuests(db, ev, me, key, { title: `${ev.title}: ${what}`, text, say: `${firstName(me)} drew ${options.length ? "at random" : "straws"} for ${what} on ${ev.title}: ${result}.`, who: ["yes"] });
+  // Everyone going hears, except whoever drew (they just saw it) and whoever got the short straw (they get their own note).
+  notifyGuests(db, ev, me, key, { title: `${ev.title}: ${what}`, text, say: `${firstName(me)} drew ${options.length ? "at random" : "straws"} for ${what} on ${ev.title}: ${result}.`, who: ["yes"], skip: [me.id, ...(winner ? [winner.id] : [])] });
   if (winner && winner.id !== me.id)
     queue(db, { userId: winner.id, key: `${key}:you`, kind: "event", urgent: false, title: `You drew the short straw: ${what}`, text, say: `You drew the short straw on ${ev.title}: ${what} is on you.`, eventId: ev.id, fromId: me.id, data: { page: url(`/e/${ev.id}`) } });
   ev.updatedAt = iso();

@@ -355,7 +355,9 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     if (!said.place) ev.placeShown = open ? "all" : "name";
     if (!said.link) ev.linkShown = open ? "all" : "going";
   }
-  const askPrivacy = !src && !isOpen(ev) && !(said.guests && said.place && (said.link || !ev.call))
+  // Just the host and one other person, with no address to guard: nothing to ask.
+  const twoOfUs = target === 1 && !ev.place?.address;
+  const askPrivacy = !src && !isOpen(ev) && !twoOfUs && !(said.guests && said.place && (said.link || !ev.call))
     ? `It's private. Should ${andList([!said.guests && "who's coming", !said.place && "where it is", !said.link && ev.call && "the join link"].filter((x): x is string => !!x))} show to everyone invited, or only to people who say yes? (For now: only people going see the guest list${ev.call ? " and link" : ""}, and invitees see the place but not the address.)`
     : undefined;
   ev.bookings = ev.call && !ev.place && !ev.area && !p.placeTbd ? [] : bookingsFor(k.kind, target, ev);
@@ -797,6 +799,15 @@ export function placeView(ev: EventRec, canSeeAddress: boolean) {
 }
 
 /** Lazy clock: runs on every request instead of a cron. Expires slow invites (and backfills), closes RSVPs, sends reminders, and marks events done. */
+/** "today", "tonight" or "tomorrow" in the person's own zone (the 24h reminder can land on either side of midnight). */
+function dayWord(at: string, tz: string) {
+  const day = (d: Date) => d.toLocaleDateString("en-CA", { timeZone: tz });
+  const t = new Date(at);
+  if (day(t) !== day(new Date())) return "tomorrow";
+  const hour = Number(t.toLocaleString("en-US", { hour: "numeric", hour12: false, timeZone: tz }));
+  return hour >= 17 ? "tonight" : "today";
+}
+
 export function sweep(db: DB, url: PublicUrl) {
   sweepWhere(db, url);
   sweepLucky(db, url);
@@ -833,7 +844,7 @@ export function sweep(db: DB, url: PublicUrl) {
         const g = guestOf(ev, uid);
         const tz = u.tz ?? ev.tz;
         const mine = ev.bring.filter((b) => b.by === `u:${uid}`).map((b) => b.what);
-        const when = key === "15m" ? "starts in 15 minutes" : key === "2h" ? `starts at ${fmtTime(ev.startsAt, tz)}${tz !== ev.tz ? " your time" : ""}` : `is tomorrow, ${timeFor(ev, ev.startsAt, u)}`;
+        const when = key === "15m" ? "starts in 15 minutes" : key === "2h" ? `starts at ${fmtTime(ev.startsAt, tz)}${tz !== ev.tz ? " your time" : ""}` : `is ${dayWord(ev.startsAt, tz)}, ${timeFor(ev, ev.startsAt, u)}`;
         const addr = seesPlace(ev, u, "address") ? ev.place?.address : undefined;
         const fixMe = isHost(ev, uid) && call && !call.url ? ` The ${callLabel(call)} link still isn't set; want me to make it now?` : "";
         const go = key === "2h" && seesPlace(ev, u, "address") ? leaveBy(ev, u, tz) : undefined;
@@ -902,11 +913,11 @@ export interface UpdateInput extends Settings {
 }
 
 /** Tell every member on the event (and the other hosts) about something. */
-export function notifyGuests(db: DB, ev: EventRec, me: User, key: string, p: { title: string; say: string; text: string; urgent?: boolean; fromAgent?: boolean; who?: RSVP[] }) {
+export function notifyGuests(db: DB, ev: EventRec, me: User, key: string, p: { title: string; say: string; text: string; urgent?: boolean; fromAgent?: boolean; who?: RSVP[]; skip?: string[] }) {
   const who = p.who ?? ["yes", "maybe", "pending", "waitlist"];
-  for (const i of ev.invites.filter((x) => x.userId && who.includes(x.status)))
+  for (const i of ev.invites.filter((x) => x.userId && who.includes(x.status) && !p.skip?.includes(x.userId)))
     queue(db, { userId: i.userId!, key: `event:${ev.id}:${key}`, kind: key.startsWith("blast") ? "blast" : "event", urgent: !!p.urgent, title: p.title, text: p.text, say: p.say, eventId: ev.id, fromId: me.id, fromAgent: p.fromAgent });
-  for (const h of hostIds(ev).filter((h) => h !== me.id))
+  for (const h of hostIds(ev).filter((h) => h !== me.id && !p.skip?.includes(h)))
     queue(db, { userId: h, key: `event:${ev.id}:${key}`, kind: "event", urgent: false, title: p.title, text: p.text, say: p.say, eventId: ev.id, fromId: me.id, fromAgent: p.fromAgent });
 }
 
