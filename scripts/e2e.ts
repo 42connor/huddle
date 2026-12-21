@@ -213,6 +213,10 @@ r = await connor("my_qr");
 const img = r.raw.content.find((x: any) => x.type === "image");
 ok(img && img.data.length > 10_000, "my_qr returns a PNG");
 writeFileSync(join(dir, "card.png"), Buffer.from(img.data, "base64"));
+r = await connor("my_qr", { for: "Maya Chen" });
+const sendText = r.raw.content.find((x: any) => x.type === "text").text.split("Ready to send:\n")[1] ?? "";
+log("Huddle", sendText);
+ok(sendText.startsWith("Hey Maya!") && sendText.includes(`${base}/c/${code}`) && /Add custom connector/.test(sendText) && /Set up my Huddle/.test(sendText) && sendText.length < 400, "\"send my Huddle to Maya\": a short, personal message with the link and the two steps");
 
 console.log("\n3. Sam and Priya scan the QR and join on the website");
 const samB = browser(), priyaB = browser();

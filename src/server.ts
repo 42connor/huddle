@@ -11,7 +11,7 @@ import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, del
 import { briefing, profileGaps } from "./brief.js";
 import { requestSummary } from "./requests.js";
 import { answerConnect, askToConnect, metOn, peopleKnown } from "./met.js";
-import { canReachOut, cleanArgs, messageBudget, noSecrets, strings } from "./guard.js";
+import { canReachOut, cleanArgs, LIMITS, messageBudget, noSecrets, strings } from "./guard.js";
 import { CALL_PLATFORMS } from "./store.js";
 import { cleanRooms, pickWhere, pitch, tally, wherePoll } from "./online.js";
 import { estimate, liveProvider, liveTrips, looksLikeMapsLink, lookup, mapsTick, originOf, pinFresh, resolvePlace, tripWords, MODES, type PlaceIn } from "./maps.js";
@@ -52,7 +52,7 @@ Location is opt-in: share it only when your person asks, at neighborhood level, 
 
 People your person has met: when they were at an event with someone they aren't connected with, \`briefing\` says so, and \`people_known\` gives what Huddle can share about them (name, the events you were both at, their public profile). Look further with your own tools if it helps; connecting needs the other person's yes.
 
-Connecting: \`my_qr\` gives your person's connect card (an image with their @username, your name, and a QR). A friend scans it to join or connect; or their agent calls \`connect\` with the code. \`web_link\` gives a one-time link that signs your person in on the Huddle website.`;
+Connecting: \`my_qr\` gives your person's connect card (an image with their @username, your name, and a QR) and a ready-to-send message. In person, a friend scans the QR. "Send my Huddle to Maya": call \`my_qr\` with \`for: "Maya"\`, show your person the message, and on their OK send it with your own messaging tools (or hand it to them to paste). Their agent can also call \`connect\` with the code. \`web_link\` gives a one-time link that signs your person in on the Huddle website.`;
 
 const ok = (data: unknown, say?: string) => ({
   content: [{ type: "text" as const, text: (say ? say + "\n\n" : "") + JSON.stringify(data, null, 1) }],
@@ -189,7 +189,12 @@ export function buildServer(ctx: {
       }),
   );
 
-  tool("my_qr", "Your person's connect card: an image with their name, @username, your name, interests and a QR. A friend scans it to join Huddle or connect. Show the image in chat; the link and code work too.", { newCode: z.boolean().optional().describe("Make a new code (the old QR stops working)") }, async ({ newCode }) => {
+  /** What your person texts a friend: a personal line, the link, and the two setup steps. Short enough for one message. */
+  const shareMessage = (link: string, to?: string) => {
+    const name = to?.trim().split(/\s+/)[0];
+    return `Hey${name ? ` ${name}` : ""}! I'm planning hangouts on Huddle; our AI agents sort out the details. Join me here, it takes a minute: ${link}\nIt gives you a private link: add it to Claude or Muse (Settings → Connectors → Add custom connector), then tell it "Set up my Huddle."`;
+  };
+  tool("my_qr", "Your person's connect card and link, plus a short message to send someone so they can join and connect (\"send my Huddle to Maya\"). In person: show the card's QR. Not in person: show your person the message, and on their OK send it with your own messaging tools, or give it to them to paste.", { for: z.string().max(60).optional().describe("Who it's for, by first name, to make the message personal"), newCode: z.boolean().optional().describe("Make a new code (the old QR stops working)") }, async ({ newCode, for: to }) => {
     const { me, code, friends } = act((db, me) => {
       if (newCode) rotateCode(db, me);
       return { me: structuredClone(me), code: liveCode(db, me), friends: friendIds(db, me.id).length };
@@ -199,7 +204,7 @@ export function buildServer(ctx: {
     return {
       content: [
         { type: "image" as const, data: b64(image), mimeType: "image/png" },
-        { type: "text" as const, text: `Scan to connect with @${me.username}: ${link}\nCode: ${code} (works for 7 days)\nCard image: ${url(`/c/${code}.png`)}` },
+        { type: "text" as const, text: `Scan to connect with @${me.username}: ${link}\nCode: ${code} (works for 7 days, ${LIMITS.codeUses} people)\nCard image: ${url(`/c/${code}.png`)}\n\nReady to send:\n${shareMessage(link, to)}` },
       ],
     };
   });

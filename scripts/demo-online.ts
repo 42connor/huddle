@@ -42,7 +42,7 @@ const out = store.tx((db) => {
   addSongs(db, zoo, { actor: `u:${a.id}`, name: a.name, host: false, guest: zoo.invites.find((i) => i.userId === a.id) }, [{ title: "September", artist: "Earth, Wind & Fire" }, { title: "Dancing Queen", artist: "ABBA" }]);
   const net = planEvent(db, c, { idea: "networking night", title: "Networking night", startsAt: new Date(Date.now() + 6 * 3_600_000).toISOString(), place: { name: "Rockefeller Hall" }, visibility: "link", approval: true, capacity: 120, privacy: { guests: "going" }, music: "classical", bookVenue: true }).ev;
   c.interests = ["bowling", "house music"];
-  return { zoo: zoo.id, net: net.id, beach: beach.id, warehouse: wh.id, login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
+  return { code: liveCode(db, c), zoo: zoo.id, net: net.id, beach: beach.id, warehouse: wh.id, login: url(`/login/${newSession(db, c.id, "login")}`), aiko: url(`/login/${newSession(db, a.id, "login")}`), game: g.id, dinner: d.id };
 });
 await startNode(store, { port, host: "127.0.0.1", publicUrl: base });
 console.log(JSON.stringify(out));
