@@ -62,6 +62,8 @@ export interface Meeting {
   startsAt?: string;
   endsAt?: string;
   error?: string;
+  /** The plan is still a draft: Huddle makes the meeting when its invites first go out. */
+  waiting?: boolean;
   at: string;
 }
 

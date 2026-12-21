@@ -76,8 +76,12 @@ export function syncCallBooking(ev: EventRec) {
   const b = ev.bookings.find((x) => x.id.startsWith("bk_call"));
   if (ev.call && !ev.call.url) {
     const meta = PLATFORMS[ev.call.platform];
-    const failed = ev.meeting?.error ? ` (Huddle couldn't make it on the connected ${ev.meeting.provider === "zoom" ? "Zoom" : "Google"} account: ${ev.meeting.error})` : "";
-    const what = `${meta.make} for ${ev.title} (${ev.dateTbd ? "once the date is set" : fmt(ev.startsAt, ev.tz)}), then save it with event_update online.url.${failed}`;
+    const m = ev.meeting;
+    const account = m && (m.provider === "zoom" ? "Zoom" : "Google");
+    const failed = m?.error ? ` (Huddle couldn't make it on the connected ${account} account: ${m.error})` : "";
+    const what = huddleWaits(ev)
+      ? `Nothing to do: Huddle makes the ${meta.label} link for ${ev.title} on the host's connected ${account} when the invites go out${ev.dateTbd ? " and the date is set" : ""}.`
+      : `${meta.make} for ${ev.title} (${ev.dateTbd ? "once the date is set" : fmt(ev.startsAt, ev.tz)}), then save it with event_update online.url.${failed}`;
     if (b) Object.assign(b, { what, status: "todo" });
     else ev.bookings.unshift({ id: id("bk_call"), what, when: "now", needsApproval: false, status: "todo" });
   } else if (b) {
@@ -88,6 +92,9 @@ export function syncCallBooking(ev: EventRec) {
 
 export const callLabel = (c: Call) => PLATFORMS[c.platform].label;
 
+/** A draft whose Zoom or Meet Huddle will make on the host's connected account once the invites go out. */
+const huddleWaits = (ev: EventRec) => !!ev.meeting?.waiting && !!ev.call && !ev.call.url && (ev.meeting.provider === "zoom" ? "zoom" : "meet") === ev.call.platform;
+
 /** What an agent or page sees: the link only for hosts and people going. */
 export function callView(ev: EventRec, canSee: boolean) {
   const c = ev.call;
@@ -97,7 +104,7 @@ export function callView(ev: EventRec, canSee: boolean) {
     on: callLabel(c),
     how: c.how,
     url: canSee ? c.url : undefined,
-    link: !c.url ? "The host's agent is making the link; it'll be here and in reminders." : canSee ? undefined : "Shown once you're going.",
+    link: !c.url ? (huddleWaits(ev) ? "Huddle makes the link when the invites go out; it'll be here and in reminders." : "The host's agent is making the link; it'll be here and in reminders.") : canSee ? undefined : "Shown once you're going.",
   };
 }
 

@@ -54,7 +54,11 @@ Enforced by the server on every write, not by asking agents to be careful:
 
 Hosts whose agent has no Zoom or calendar tools can connect Zoom or Google once, on their page
 (`/me`, "Video calls"). After that, an online plan on that platform with no link gets one from
-Huddle, made on the host's own account:
+Huddle, made on the host's own account when the plan's invites first go out (`event_invite`; a page
+made on the website is live at once). While the plan is a draft, its call and booking say Huddle
+will make the link then, so a draft that's dropped leaves nothing on the host's account. A saved
+room or a link the host gives applies right away. (Jitsi rooms are still made at draft time: they
+cost nothing and touch no one's account.)
 
 - **Zoom**: a scheduled meeting (join before host on, no waiting room) with the plan's title, time,
   length and time zone.

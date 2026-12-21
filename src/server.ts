@@ -24,7 +24,7 @@ Invites: each comes with \`advice\` from your person's own rules. If \`advice.ma
 
 Hosting: when your person wants to throw something, \`event_plan\` it (it picks who to ask from shared interests, who's nearby, and who they haven't seen; it can run a date poll instead of a fixed date, and set a theme, capacity, +1s, questions, chip-in and a bring list). Show them the plan in a sentence or two, and on their OK \`event_invite\`. Friends' agents answer; a no or silence frees the spot for the next person automatically. The page link (\`shareLink\`) lets anyone else RSVP too, unless it's invite-only. Do the bookings with your own tools (calendar, reservations, tickets), always asking before anything that costs money, and record them with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
 
-Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account; Zoom and Meet once your person connects that account on their Huddle page, see \`profile_get\` huddleMakesLinksFor, and then Huddle also moves or cancels the meeting with the plan), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. If your person keeps making Zoom or Meet plans and you have no tools for that, tell them they can connect it on their Huddle page (\`web_link\`). Everyone going gets reminders with what it is, when in their own time zone, and how to join.
+Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account; Zoom and Meet once your person connects that account on their Huddle page, see \`profile_get\` huddleMakesLinksFor: Huddle makes the meeting when the invites go out, then moves or cancels it with the plan), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. If your person keeps making Zoom or Meet plans and you have no tools for that, tell them they can connect it on their Huddle page (\`web_link\`). Everyone going gets reminders with what it is, when in their own time zone, and how to join.
 
 Open plans: when your person doesn't know where yet ("who wants to grab food tonight?"), \`event_plan\` with \`placeTbd\` and invite. Friends' agents pitch spots or cravings with \`event_pitch\` (use your maps and reviews tools for real places and links), vote and veto; the vote, the host or a named friend settles it. When it's your person's call, the tally's crew (food, favourite spots, rough area) helps you find a place that suits everyone. When they already know the plan, just set the place.
 
@@ -321,13 +321,17 @@ export function buildServer(ctx: {
   tool("event_invite", "Send the invites for a planned event (or ask more people). Friends' agents get them in their briefing; no or silence moves to the next person on the list automatically.", {
     eventId: z.string(),
     add: z.array(z.string()).max(50).optional().describe("Extra friends to invite now"),
-  }, ({ eventId, add }) =>
-    act((db, me) => {
+  }, async ({ eventId, add }) => {
+    const sentNames = act((db, me) => {
       canReachOut(me);
-      const { ev, sent } = sendInvites(db, me, eventId, url, add);
-      return ok(eventView(db, me, ev, url), sent.length ? `Invited ${sent.map((i) => userById(db, i.userId!).name.split(" ")[0]).join(", ")}. Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
-    }),
-  );
+      return sendInvites(db, me, eventId, url, add).sent.map((i) => userById(db, i.userId!).name.split(" ")[0]);
+    });
+    await settle(); // a Huddle-made Zoom or Meet is made as the invites go out
+    return act((db, me) => {
+      const ev = evById(db, eventId);
+      return ok(eventView(db, me, ev, url), sentNames.length ? `Invited ${sentNames.join(", ")}. Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
+    });
+  });
 
   tool("event_respond", "Answer an invite for your person (or join a friend's open event). Only answer alone (by: 'agent') when the invite's advice says mayAnswerAlone; otherwise ask them first. Answers to the host's questions must come from your person.", {
     eventId: z.string(),

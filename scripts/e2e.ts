@@ -482,13 +482,26 @@ ok(!/zoomRefresh|zoomAccess|sealed/.test(JSON.stringify(r.data)), "and never see
 
 r = await connor("event_plan", { idea: "zoom trivia", title: "Zoom trivia", startsAt: fri.toISOString(), with: ["Priya"], guests: 1, online: { platform: "zoom", how: "cameras on" } });
 const zt = r.data.id;
+const providerCalls = () => prov.calls.filter((c) => !c.url.includes("/oauth/")).length;
+let before = providerCalls();
+ok(!r.data.online.url && /when the invites go out/.test(r.data.online.link) && providerCalls() === before, "a drafted Zoom plan makes no meeting yet");
+ok(r.data.bookings.some((b: any) => /^Nothing to do: Huddle makes the Zoom link .* when the invites go out/.test(b.what)) && r.data.steps.some((x: string) => /Huddle makes the Zoom link .* when you send the invites/.test(x)) && !r.data.steps.some((x: string) => /own tools/.test(x)), "its booking and steps say Huddle makes it when the invites go out");
+r = await connor("event_update", { eventId: zt, online: { platform: "zoom", how: "cameras on, bring a drink" } });
+ok(!r.data.online.url && providerCalls() === before, "editing the draft still makes nothing");
+r = await connor("event_invite", { eventId: zt });
 const zUrl = r.data.online.url;
 let made = last("POST", "/users/me/meetings");
-ok(/^https:\/\/us06web\.zoom\.us\/j\/\d+\?pwd=/.test(zUrl), "planning on Zoom, Huddle makes the meeting itself");
+ok(/^https:\/\/us06web\.zoom\.us\/j\/\d+\?pwd=/.test(zUrl) && made, "sending the invites makes the Zoom meeting, and the invite reply has the link");
 ok(made.body.topic === "Zoom trivia" && made.body.start_time === fri.toISOString().replace(/\.\d{3}Z$/, "Z") && made.body.duration === 120 && made.body.timezone === "America/Los_Angeles", "with the plan's title, time, length and zone");
-ok(!r.data.bookings.some((b: any) => b.status === "todo" && /Zoom/.test(b.what)) && !r.data.steps.some((x: string) => /own tools/.test(x)), "so the agent has no Zoom booking to do");
+ok(!r.data.bookings.some((b: any) => b.status === "todo" && /Zoom/.test(b.what)) && !r.data.steps.some((x: string) => /own tools|Huddle makes/.test(x)), "so the agent has no Zoom booking to do");
 const zId = zUrl.match(/\/j\/(\d+)/)[1];
-await connor("event_invite", { eventId: zt });
+r = await connor("event_plan", { idea: "maybe zoom", title: "Maybe zoom", startsAt: fri.toISOString(), online: { platform: "zoom" } });
+before = prov.calls.length;
+await connor("event_update", { eventId: r.data.id, cancel: true });
+ok(prov.calls.length === before, "cancelling a draft calls neither Zoom nor Google");
+before = providerCalls();
+const webPage = await connorB.submit("/new", { title: "Web zoom", startsAtIso: fri.toISOString(), platform: "zoom", capacity: "", waitlist: "1", maxPlusOnes: "0", visibility: "link", guestList: "all", questions: "", tz: "America/Los_Angeles" });
+ok(providerCalls() > before && /us06web\.zoom\.us\/j\//.test(webPage), "a page made on the website is live at once, so its Zoom meeting is made right away");
 r = await priya("events", { eventId: zt });
 ok(!r.data.online.url && !JSON.stringify(r.data).includes(zId), "Priya doesn't see the meeting until she's going");
 r = await priya("event_respond", { eventId: zt, answer: "yes", by: "person" });
@@ -509,11 +522,13 @@ ok(last("DELETE", `/meetings/${zId}`) && !prov.meetings.has(zId), "cancelling th
 
 r = await connor("event_plan", { idea: "pairing", title: "Pairing session", startsAt: fri.toISOString(), online: { platform: "zoom" } });
 const pair = r.data.id;
+r = await connor("event_invite", { eventId: pair });
 const pId = r.data.online.url.match(/\/j\/(\d+)/)[1];
 r = await connor("event_update", { eventId: pair, online: { platform: "zoom", url: "https://zoom.us/j/1234567890" } });
 ok(r.data.online.url === "https://zoom.us/j/1234567890" && !prov.meetings.has(pId), "when the host gives their own link, Huddle deletes the one it made");
 prov.failNextCreate = true;
 r = await connor("event_plan", { idea: "standup", title: "Standup", startsAt: fri.toISOString(), online: { platform: "zoom" } });
+r = await connor("event_invite", { eventId: r.data.id });
 const bk = r.data.bookings.find((b: any) => /Zoom/.test(b.what));
 ok(!r.data.online.url && bk?.status === "todo" && /couldn't make it on the connected Zoom/.test(bk.what), "if Zoom says no, the agent gets the booking (and why), as before");
 
@@ -528,8 +543,10 @@ ok(html.includes("Connected as connor@gmail.test"), "Google connected");
 const fri2 = new Date(+fri + 86_400_000);
 r = await connor("event_plan", { idea: "catch-up", title: "Sunday catch-up", startsAt: fri2.toISOString(), endsAt: new Date(+fri2 + 3_600_000).toISOString(), online: { platform: "meet" } });
 const meetEv = r.data.id;
+ok(!r.data.online.url && !last("POST", GCAL), "a drafted Meet plan puts nothing on the calendar yet");
+r = await connor("event_invite", { eventId: meetEv });
 const gIns = last("POST", GCAL);
-ok(r.data.online.url.startsWith("https://meet.google.com/") && gIns.url.includes("conferenceDataVersion=1") && gIns.body.conferenceData.createRequest.conferenceSolutionKey.type === "hangoutsMeet" && gIns.body.end.dateTime === new Date(+fri2 + 3_600_000).toISOString(), "planning on Meet, Huddle makes it as an event on Connor's Google Calendar");
+ok(r.data.online.url.startsWith("https://meet.google.com/") && gIns.url.includes("conferenceDataVersion=1") && gIns.body.conferenceData.createRequest.conferenceSolutionKey.type === "hangoutsMeet" && gIns.body.end.dateTime === new Date(+fri2 + 3_600_000).toISOString(), "sending the invites makes the Meet, as an event on Connor's Google Calendar");
 const gId = [...prov.events.keys()].at(-1)!;
 r = await connor("event_update", { eventId: meetEv, endsAt: new Date(+fri2 + 2 * 3_600_000).toISOString() });
 ok(last("PATCH", gId)?.body.end.dateTime === new Date(+fri2 + 2 * 3_600_000).toISOString(), "a longer plan makes the calendar event longer");

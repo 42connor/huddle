@@ -1,8 +1,10 @@
 // Huddle-made Zoom meetings and Google Meet links, on the host's own account.
 //
 // A person can connect Zoom or Google on their Huddle page (OAuth, once). After that, when they host
-// an online plan on that platform without a link, Huddle makes the meeting itself and keeps it in
-// step: a new time or title updates it, a cancelled event or a changed call deletes it. Without a
+// an online plan on that platform without a link, Huddle makes the meeting itself once the plan's
+// invites first go out (a draft only says it will, so an abandoned draft leaves nothing on their
+// account), and keeps it in step: a new time or title updates it, a cancelled event or a changed
+// call deletes it. Without a
 // connected account (or with the app credentials unset) nothing here runs, and the host's agent
 // makes the link with its own tools, as before.
 //
@@ -16,7 +18,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { PROVIDERS, secret, type Account, type CallPlatform, type DB, type EventRec, type Meeting, type Provider, type Store } from "./store.js";
 import { rememberSecret, secretHash } from "./guard.js";
-import { callUrl, syncCallBooking } from "./online.js";
+import { callLabel, callUrl, syncCallBooking } from "./online.js";
 import { notifyGuests, type PublicUrl } from "./events.js";
 import { iso, queue, userById } from "./social.js";
 
@@ -236,6 +238,17 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
   };
 
   // ---------- what needs doing ----------
+  /** The plan's step about the call link: Huddle's job while waiting, the agent's otherwise. */
+  const STEP = /link with your own tools|Huddle makes the .* link/;
+  function huddleStep(ev: EventRec, huddle: boolean) {
+    const i = ev.steps.findIndex((s) => STEP.test(s));
+    if (i < 0 || !ev.call) return;
+    const label = callLabel(ev.call);
+    ev.steps[i] = huddle
+      ? `Huddle makes the ${label} link on your person's connected ${PROVIDER_LABEL[PROVIDER_OF[ev.call.platform]!]} when you send the invites; everyone going gets it in their reminders.`
+      : `Make the ${label} link with your own tools and save it with event_update online.url; everyone going gets it in their reminders.`;
+  }
+
   function nextJob(db: DB): Job | undefined {
     for (const ev of db.events) {
       const m = ev.meeting;
@@ -254,14 +267,32 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
         }
         continue;
       }
-      // Making it failed earlier: forget that once it no longer applies; try again after a reconnect.
-      if (m) {
-        const acc = accountOf(db, m.userId, m.provider);
-        if (!live(ev) || !c || prov !== m.provider || c.url || m.userId !== ev.hostId) ev.meeting = undefined;
-        else if (!acc || acc.connectedAt <= m.at) continue;
+      const acc = prov && app(prov) ? accountOf(db, ev.hostId, prov) : undefined;
+      const wanted = live(ev) && !!c && !!prov && !c.url && !!acc;
+      // Still a draft: only say Huddle will make it. Drop that note once it no longer applies.
+      if (m?.waiting) {
+        if (wanted && prov === m.provider && m.userId === ev.hostId) {
+          if (ev.status === "draft") continue;
+        } else {
+          ev.meeting = undefined;
+          syncCallBooking(ev);
+          huddleStep(ev, false);
+        }
+      } else if (m) {
+        // Making it failed earlier: forget that once it no longer applies; try again after a reconnect.
+        if (!wanted || prov !== m.provider || m.userId !== ev.hostId) ev.meeting = undefined;
+        else if (acc!.connectedAt <= m.at) continue;
       }
-      if (live(ev) && c && prov && !c.url && !ev.dateTbd && app(prov) && accountOf(db, ev.hostId, prov))
-        return { kind: "create", evId: ev.id, provider: prov, userId: ev.hostId, platform: c.platform, want: shape(ev), tz: ev.tz };
+      if (!wanted) continue;
+      if (ev.status === "draft") {
+        if (!ev.meeting) {
+          ev.meeting = { provider: prov!, userId: ev.hostId, waiting: true, at: iso() };
+          syncCallBooking(ev);
+          huddleStep(ev, true);
+        }
+        continue;
+      }
+      if (!ev.dateTbd) return { kind: "create", evId: ev.id, provider: prov!, userId: ev.hostId, platform: c!.platform, want: shape(ev), tz: ev.tz };
     }
     return undefined;
   }
@@ -283,7 +314,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
           ev.call.url = joinUrl;
           ev.call.source = "huddle";
           syncCallBooking(ev);
-          ev.steps = ev.steps.filter((s) => !/link with your own tools/.test(s));
+          ev.steps = ev.steps.filter((s) => !STEP.test(s));
           if (ev.status !== "draft") {
             const host = userById(db, ev.hostId);
             const label = job.provider === "zoom" ? "Zoom" : "Google Meet";
