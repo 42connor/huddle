@@ -4,6 +4,7 @@
 import type { DB, User } from "./store.js";
 import { advise, counts, discover, headsUp, guestOf, hostIds, inviteSay, isHost, isSettled, myEvents, whenWhere, type PublicUrl } from "./events.js";
 import { firstName, friendIds, iso, pending, queue, tzOf, userById } from "./social.js";
+import { metNudges } from "./met.js";
 
 const HOUR = 3_600_000;
 
@@ -26,6 +27,9 @@ export function profileGaps(u: User) {
 export function briefing(db: DB, me: User, url: PublicUrl) {
   // Friends' events that are open to friends: one heads-up each (tag-along plans were already sent one).
   for (const ev of discover(db, me).slice(0, 3)) if (!db.inbox.some((x) => x.userId === me.id && x.key === `discover:${ev.id}`)) headsUp(db, ev, me, url);
+
+  // People your person has been at events with: before a plan together, and after one.
+  metNudges(db, me, url);
 
   const items = pending(db, me).filter((x) => {
     if (x.kind !== "invite") return true;
