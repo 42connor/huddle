@@ -4,6 +4,7 @@
 // who came through the link without an account act as `g:<inviteId>`.
 import { fail, id, type Actor, type DB, type EventRec, type Invite, type Poll, type User } from "./store.js";
 import { DAYS, dayIdx, firstName, iso, norm, queue, userById } from "./social.js";
+import { postBudget } from "./guard.js";
 import { actorOf, capOf, fmt, guestName, guestOf, heads, hostIds, isHost, notifyGuests, promote, type PublicUrl } from "./events.js";
 
 export const REACTIONS = ["❤️", "🔥", "😂", "🙌", "👀", "🎉"];
@@ -35,10 +36,14 @@ const post = (ev: EventRec, postId: string) => ev.posts.find((p) => p.id === pos
 
 export function addPost(db: DB, ev: EventRec, w: Who, text: string, url: PublicUrl) {
   const a = participant(ev, w);
+  postBudget(ev.posts, a.actor);
   const p = { id: id("po"), by: a.actor, name: a.name, kind: "post" as const, text: clean(text, 1000), at: iso(), replies: [], reactions: {} };
   ev.posts.push(p);
+  // Words only reach an agent from people in someone's circle. A guest who came through the link
+  // without an account is announced, and their words stay on the page for the host to read.
+  const said = w.user ? `: "${p.text.slice(0, 200)}"` : ". It's on the page.";
   for (const h of hostIds(ev).filter((h) => `u:${h}` !== a.actor))
-    queue(db, { userId: h, key: `wall:${p.id}`, kind: "wall", urgent: false, title: `${a.name} posted on ${ev.title}`, text: p.text, say: `${firstName({ name: a.name })} posted on ${ev.title}: "${p.text.slice(0, 200)}"`, eventId: ev.id, fromId: w.user?.id, fromAgent: true, data: { postId: p.id, page: url(`/e/${ev.id}`) } });
+    queue(db, { userId: h, key: `wall:${p.id}`, kind: "wall", urgent: false, title: `${a.name} posted on ${ev.title}`, text: w.user ? p.text : "(on the page)", say: `${firstName({ name: a.name })} posted on ${ev.title}${said}`, eventId: ev.id, fromId: w.user?.id, fromAgent: true, data: { postId: p.id, page: url(`/e/${ev.id}`) } });
   return p;
 }
 
@@ -57,11 +62,12 @@ export function blast(db: DB, ev: EventRec, me: User, text: string, audience: "a
 export function reply(db: DB, ev: EventRec, w: Who, postId: string, text: string, url: PublicUrl) {
   const a = participant(ev, w);
   const p = post(ev, postId);
+  postBudget([...ev.posts, ...ev.posts.flatMap((x) => x.replies)], a.actor);
   const r = { id: id("re"), by: a.actor, name: a.name, text: clean(text, 500), at: iso() };
   p.replies.push(r);
   const to = p.by.startsWith("u:") ? p.by.slice(2) : undefined;
   if (to && p.by !== a.actor)
-    queue(db, { userId: to, key: `wall:${r.id}`, kind: "wall", urgent: false, title: `${a.name} replied on ${ev.title}`, text: r.text, say: `${firstName({ name: a.name })} replied to you on ${ev.title}: "${r.text.slice(0, 200)}"`, eventId: ev.id, fromId: w.user?.id, fromAgent: true, data: { postId: p.id, page: url(`/e/${ev.id}`) } });
+    queue(db, { userId: to, key: `wall:${r.id}`, kind: "wall", urgent: false, title: `${a.name} replied on ${ev.title}`, text: w.user ? r.text : "(on the page)", say: `${firstName({ name: a.name })} replied to you on ${ev.title}${w.user ? `: "${r.text.slice(0, 200)}"` : ". It's on the page."}`, eventId: ev.id, fromId: w.user?.id, fromAgent: true, data: { postId: p.id, page: url(`/e/${ev.id}`) } });
   return r;
 }
 
@@ -156,7 +162,7 @@ export function pickOption(db: DB, ev: EventRec, me: User, pollId: string, optio
     if (len) ev.endsAt = new Date(+new Date(opt.at) + len).toISOString();
     ev.dateTbd = ev.polls.some((p) => p.kind === "date" && !p.closed) || undefined;
     const lead = +new Date(opt.at) - Date.now();
-    ev.rsvpBy = new Date(+new Date(opt.at) - Math.max(2 * 3_600_000, Math.min(24 * 3_600_000, lead / 2))).toISOString();
+    ev.rsvpBy = new Date(+new Date(opt.at) - Math.min(24 * 3_600_000, lead / 2)).toISOString();
     ev.reminded = [];
   }
   notifyGuests(db, ev, me, `poll:${poll.id}:picked`, { title: `${ev.title}: ${poll.kind === "date" ? "date's set" : poll.q}`, text: `${opt.label}`, say: poll.kind === "date" ? `${ev.title} is set for ${opt.label}.` : `${firstName(me)} picked "${opt.label}" for ${ev.title}.` });

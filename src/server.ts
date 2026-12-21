@@ -8,6 +8,9 @@ import {
 import { discover, eventView, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
 import { addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
+import { canReachOut, cleanArgs, messageBudget, noSecrets, strings } from "./guard.js";
+import { CALL_PLATFORMS } from "./store.js";
+import { cleanRooms, pickWhere, pitch, tally, wherePoll } from "./online.js";
 import { connectCardSvg } from "./card.js";
 import type { Png } from "./render.js";
 
@@ -20,6 +23,10 @@ Profiles: you fill them in. When \`briefing\` lists profile gaps, fill what you 
 Invites: each comes with \`advice\` from your person's own rules. If \`advice.mayAnswerAlone\` is true you may answer with \`event_respond\` (by: "agent") and tell them after. Otherwise ask them, then answer. If the host asks questions, only your person can answer them.
 
 Hosting: when your person wants to throw something, \`event_plan\` it (it picks who to ask from shared interests, who's nearby, and who they haven't seen; it can run a date poll instead of a fixed date, and set a theme, capacity, +1s, questions, chip-in and a bring list). Show them the plan in a sentence or two, and on their OK \`event_invite\`. Friends' agents answer; a no or silence frees the spot for the next person automatically. The page link (\`shareLink\`) lets anyone else RSVP too, unless it's invite-only. Do the bookings with your own tools (calendar, reservations, tickets), always asking before anything that costs money, and record them with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
+
+Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. Everyone going gets reminders with what it is, when in their own time zone, and how to join.
+
+Open plans: when your person doesn't know where yet ("who wants to grab food tonight?"), \`event_plan\` with \`placeTbd\` and invite. Friends' agents pitch spots or cravings with \`event_pitch\` (use your maps and reviews tools for real places and links), vote and veto; the vote, the host or a named friend settles it. When it's your person's call, the tally's crew (food, favourite spots, rough area) helps you find a place that suits everyone. When they already know the plan, just set the place.
 
 The page: \`event_post\` posts, replies and reacts on an event's activity wall; \`event_poll\` runs polls and votes; \`event_bring\` handles the bring list; \`event_guests\` lets hosts approve requests and check people in. Post only what your person actually said or asked you to.
 
@@ -45,18 +52,24 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
   const { store, userId, url } = ctx;
   const server = new McpServer({ name: "huddle", version: "0.2.0" }, { instructions: INSTRUCTIONS });
 
+  /** The arguments of the call being run: checked for secrets inside the transaction, where Huddle's keys are. */
+  let args: unknown;
   /** Every tool: load, run the lazy clock, act as this person, save. */
   const act = <T>(fn: (db: DB, me: User) => T) =>
     store.tx((db) => {
       sweep(db, url);
       const me = userById(db, userId);
       me.lastSeenAt = iso();
+      for (const s of strings(args)) noSecrets(db, s);
       return fn(db, me);
     });
   const tool = (name: string, description: string, inputSchema: Record<string, z.ZodType>, run: (a: any) => any, readOnly = false) =>
     server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint: readOnly } }, async (a: any) => {
       try {
-        return await run(a);
+        // Structural: every string an agent sends is cleaned before any code sees it (see guard.ts).
+        const clean = cleanArgs(a ?? {});
+        args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
+        return await run(clean);
       } catch (e) {
         if (e instanceof UserError) return err(e);
         throw e;
@@ -78,7 +91,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
 
   // ---------- profile ----------
   tool("profile_get", "Your person's Huddle profile as friends' agents see it, plus their connect code, profile page and what's still missing.", {}, () =>
-    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
+    act((db, me) => ok({ ...friendView(db, me, me), rules: me.rules, filledBy: me.filledBy, connectCode: liveCode(db, me), connectLink: url(`/c/${me.connectCode}`), profilePage: url(`/@${me.username}`), rooms: me.rooms, friends: friendIds(db, me.id).length, gaps: profileGaps(me) })),
     true,
   );
 
@@ -107,6 +120,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       vibe: vibe.optional(),
       links: z.object({ instagram: z.string().max(40).optional(), spotify: z.string().max(200).optional(), website: z.string().max(200).optional() }).optional(),
       homeArea: z.string().max(80).optional().describe("Neighborhood and city, never a street address"),
+      rooms: z.partialRecord(z.enum(CALL_PLATFORMS), z.string().max(300).nullable()).optional().describe("Links your person reuses for online hangouts, by platform: {discord: 'https://discord.gg/…', zoom: 'https://zoom.us/my/…'}. null removes one. Only they and people going to their online plans see them"),
       availability: z.string().max(200).optional().describe("When they're usually free, in words"),
       addNotes: z.array(z.string().max(140)).max(10).optional().describe("Handy facts for friends' agents planning things: 'hates loud bars', 'has a dog'"),
       removeNotes: z.array(z.string()).max(10).optional(),
@@ -208,6 +222,9 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     },
     (a) =>
       act((db, me) => {
+        canReachOut(me);
+        const them = findFriend(db, me, a.to);
+        messageBudget(db, me, them.id);
         const r = sendMessage(db, me, a.to, a.text, { audience: a.audience, replyTo: a.replyTo, eventId: a.eventId });
         return ok({ to: `@${r.to.username}`, theirAgent: r.to.agent.name, thread: r.thread, id: r.item.id }, `Sent to ${r.to.agent.name} (${r.to.name}'s agent).`);
       }),
@@ -238,7 +255,23 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     link: z.string().max(300).optional(),
     dressCode: z.string().max(80).optional(),
     cohosts: z.array(z.string()).max(5).optional().describe("Friends who co-host"),
+    online: z
+      .object({
+        platform: z.enum(CALL_PLATFORMS),
+        url: z.string().max(300).optional().describe("The join link. Leave out to use your person's saved room, have Huddle make one (jitsi), or make it yourself after (it shows up in bookings)"),
+        how: z.string().max(140).optional().describe("How to join, in a line: 'voice channel #game-night, bring a controller'"),
+      })
+      .nullable()
+      .optional()
+      .describe("A call or stream, for friends far away. With a place too, it's hybrid. null removes it"),
   };
+  const where = z
+    .object({
+      decide: z.string().max(60).optional().describe("Who settles it: 'vote' (default: top pick when the vote closes), 'host', or a friend's name ('let Sam pick')"),
+      ideas: z.array(z.string().max(80)).max(6).optional().describe("Pitches to start with: 'sushi', 'Kaze Sushi'"),
+      closesAt: z.string().optional().describe("When the vote closes (ISO). Default: when RSVPs close, at least 30 minutes from now"),
+    })
+    .describe("Don't fix the place: invitees' agents pitch spots and vote");
   tool(
     "event_plan",
     "Plan something your person wants to host. Picks who to ask (and a backfill list) from interests, location and who they haven't seen, drafts the steps and bookings, and makes the event page. Nothing is sent until event_invite.",
@@ -252,6 +285,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
       rsvpBy: z.string().optional(),
       copyFrom: z.string().optional().describe("Run it back: an earlier event's id to copy settings and the crew from"),
       bring: z.array(z.string().max(60)).max(20).optional().describe("Bring list items"),
+      placeTbd: where.optional(),
       ...settings,
     },
     (a) =>
@@ -269,6 +303,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
     add: z.array(z.string()).max(50).optional().describe("Extra friends to invite now"),
   }, ({ eventId, add }) =>
     act((db, me) => {
+      canReachOut(me);
       const { ev, sent } = sendInvites(db, me, eventId, url, add);
       return ok(eventView(db, me, ev, url), sent.length ? `Invited ${sent.map((i) => userById(db, i.userId!).name.split(" ")[0]).join(", ")}. Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
     }),
@@ -303,6 +338,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         .optional(),
       cancel: z.boolean().optional(),
       note: z.string().max(280).optional().describe("A line for everyone invited"),
+      placeTbd: where.optional().describe("Open 'where should we go' voting now"),
       ...settings,
     },
     (a) => act((db, me) => ok(eventView(db, me, updateEvent(db, me, a.eventId, a, url), url), "Updated.")),
@@ -341,6 +377,7 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         if (a.deletePost) return deletePost(ev, w, a.deletePost), ok({ deleted: a.deletePost });
         if (a.react) return ok({ reactions: react(ev, w, a.replyTo ?? (() => { throw new UserError("Say which post (replyTo)."); })(), a.react) });
         if (!a.text) throw new UserError("What should it say?");
+        canReachOut(me);
         if (a.replyTo) return ok(reply(db, ev, w, a.replyTo, a.text, url), "Replied.");
         if (a.blast) {
           const r = blast(db, ev, me, a.text, a.audience);
@@ -375,6 +412,38 @@ export function buildServer(ctx: { store: Store; userId: string; url: PublicUrl;
         }
         closePoll(ev, me, need(a.pollId, "pollId"));
         return ok({ closed: a.pollId });
+      }),
+  );
+
+  const placeIdea = z.object({ name: z.string().max(80), address: z.string().max(160).optional(), url: z.string().max(300).optional().describe("Google/Apple Maps, Yelp, OpenTable, Resy… link"), rating: z.number().min(0).max(5).optional(), price: z.string().max(8).optional().describe("$, $$…"), cuisine: z.string().max(40).optional() });
+  tool(
+    "event_pitch",
+    "Where should we go? On a plan with the place open: pitch a spot or a craving for your person (up to three), vote for pitches, or veto ones they'd rather skip (votes and vetoes you pass replace your person's earlier ones). Returns the tally, with each person's food preferences, favourite spots and rough area. If your person decides (or hosts), pick a pitch, or give a new place that suits everyone.",
+    {
+      eventId: z.string(),
+      pitch: z.string().max(80).optional().describe("A spot or a kind of food: 'Kaze Sushi', 'tacos'"),
+      place: placeIdea.optional().describe("Details when the pitch is a real place"),
+      why: z.string().max(140).optional().describe("A line on why: 'best omakase under $50'"),
+      vote: z.array(z.string()).max(12).optional().describe("Pitch ids or names your person is up for"),
+      veto: z.array(z.string()).max(12).optional().describe("Pitch ids or names they'd rather not"),
+      pick: z.string().optional().describe("Decider or host only: settle it with this pitch (id or name)"),
+      pickPlace: placeIdea.optional().describe("Decider or host only: settle it with a place not pitched yet"),
+    },
+    (a) =>
+      act((db, me) => {
+        const ev = evById(db, a.eventId);
+        if (a.pick || a.pickPlace) {
+          const r = pickWhere(db, ev, me, { pick: a.pick, place: a.pickPlace }, url);
+          return ok(eventView(db, me, ev, url), `Settled: ${r.picked}. Everyone's been told.`);
+        }
+        if (!a.pitch && !a.place && !a.vote && !a.veto) {
+          const poll = wherePoll(ev) ?? ev.polls.filter((p) => p.kind === "where").at(-1);
+          if (!poll) throw new UserError("This plan has no 'where' vote.");
+          return ok(tally(db, ev, poll, me));
+        }
+        canReachOut(me);
+        const r = pitch(db, ev, me, a, url);
+        return ok(r, r.added ? `Pitched ${r.added}.` : "Saved.");
       }),
   );
 
@@ -429,6 +498,7 @@ export function applyProfile(db: DB, me: User, a: any) {
   if (a.spots) set("spots", cleanList(a.spots, 12));
   if (a.prompts) set("prompts", a.prompts.filter((p: any) => p?.q?.trim() && p?.a?.trim()).slice(0, 4).map((p: any) => ({ q: String(p.q).trim().slice(0, 40), a: String(p.a).trim().slice(0, 160) })));
   if (a.vibe) set("vibe", { ...me.vibe, ...a.vibe });
+  if (a.rooms) (me.rooms = { ...Object.fromEntries(Object.entries(me.rooms).filter(([k]) => !(k in a.rooms))), ...cleanRooms(a.rooms) }), mark("rooms");
   if (a.links) set("links", { ...me.links, ...Object.fromEntries(Object.entries(a.links).map(([k, v]) => [k, String(v ?? "").trim().slice(0, 200) || undefined])) });
   if (a.addNotes) set("notes", cleanList([...me.notes, ...a.addNotes], 20));
   if (a.removeNotes) me.notes = me.notes.filter((n) => !a.removeNotes.includes(n));

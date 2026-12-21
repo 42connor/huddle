@@ -6,6 +6,8 @@ import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
 import { canSelfJoin, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, placeFor, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
+import { callView, PLATFORMS as CALLS, tally } from "./online.js";
+import { CALL_PLATFORMS } from "./store.js";
 
 const FONTS = `<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600;700&family=Syne:wght@700;800&display=swap" rel="stylesheet">`;
 
@@ -90,6 +92,7 @@ export const CLIENT_JS = `
 document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async e=>{e.preventDefault();try{await navigator.clipboard.writeText(b.dataset.copy);const t=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=t,1500)}catch{}}));
 document.querySelectorAll('[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{if(!confirm(f.dataset.confirm))e.preventDefault()}));
 document.querySelectorAll('input[data-iso]').forEach(i=>{const h=i.form.querySelector('[name="'+i.dataset.iso+'"]');const s=()=>{h.value=i.value?new Date(i.value).toISOString():''};i.addEventListener('input',s);s()});
+document.querySelectorAll('[data-local]').forEach(x=>{try{const z=Intl.DateTimeFormat().resolvedOptions().timeZone;if(z&&z!==x.dataset.tz){x.textContent=new Date(x.dataset.local).toLocaleString('en-US',{weekday:'short',hour:'numeric',minute:'2-digit',timeZone:z})+' your time';x.hidden=false;x.style.display='block'}}catch{}});
 document.querySelectorAll('input[name=tz]').forEach(i=>{try{i.value=Intl.DateTimeFormat().resolvedOptions().timeZone}catch{}});
 if(document.body.dataset.needTz){try{fetch('/me/tz',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'tz='+encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)})}catch{}}
 function shrink(file){return new Promise(r=>{if(!/^image\\//.test(file.type)||file.type==='image/gif'){r(file);return}const img=new Image();img.onload=()=>{const m=1600,s=Math.min(1,m/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(b=>r(b?new File([b],'photo.jpg',{type:'image/jpeg'}):file),'image/jpeg',.85)};img.onerror=()=>r(file);img.src=URL.createObjectURL(file)})}
@@ -105,6 +108,9 @@ tabs.forEach((t,i)=>t.addEventListener('click',()=>show(i)));plats.forEach((p,i)
 const rv=[...document.querySelectorAll('.rv')];if(rv.length&&'IntersectionObserver' in window){document.documentElement.classList.add('rvjs');const io3=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io3.unobserve(e.target)}}),{threshold:.15});rv.forEach(x=>io3.observe(x))}
 const chat=document.querySelector('.chat:not(.onb .chat)');if(chat){const bs=[...chat.querySelectorAll('.b')];const still=matchMedia('(prefers-reduced-motion: reduce)').matches;if(still){bs.forEach(b=>b.classList.add('on'))}else{const io=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){io.disconnect();bs.forEach((b,i)=>setTimeout(()=>b.classList.add('on'),400+i*900))}},{threshold:.35});io.observe(chat)}}
 `;
+/** Changes whenever the script does, so a deploy never runs with a cached old copy. */
+const JS_VERSION = [...CLIENT_JS].reduce((h, c) => (h * 31 + c.charCodeAt(0)) >>> 0, 7).toString(36);
+
 
 const COLORS = ["#F2402A", "#2F4BEA", "#0E8A5F", "#5C2EDB", "#E07A00", "#D23C8A", "#127C8C", "#160C0A"];
 const colorFor = (seed: string) => COLORS[[...seed].reduce((a, c) => (a * 31 + c.charCodeAt(0)) >>> 0, 7) % COLORS.length];
@@ -142,7 +148,7 @@ export function layout(s: Shell) {
 <body${s.needTz ? ' data-need-tz="1"' : ""}>${s.bare ? "" : `<header class="wrap top"><a class="wordmark" href="/">huddle</a><nav>${nav}</nav></header>`}
 ${s.flash ? `<div class="wrap"><div class="flash${s.flash.bad ? " bad" : ""}">${esc(s.flash.text)}</div></div>` : ""}
 ${s.body}
-<script src="/app.js" defer></script></body></html>`;
+<script src="/app.js?v=${JS_VERSION}" defer></script></body></html>`;
 }
 
 // ---------- landing ----------
@@ -441,6 +447,8 @@ export interface EventPageData {
 
 const statusLabel: Record<string, string> = { yes: "You're going", maybe: "You're a maybe", no: "You can't make it", pending: "You're invited", waitlist: "You're on the waitlist", requested: "Waiting for the host's OK", expired: "Your invite ran out", declined: "The host couldn't fit you in" };
 
+/** "PST", "GMT+9": so friends in other zones know whose clock it is. */
+const tzShort = (ev: EventRec) => (ev.dateTbd ? "" : (new Intl.DateTimeFormat("en-US", { timeZone: ev.tz, timeZoneName: "short" }).formatToParts(new Date(ev.startsAt)).find((p) => p.type === "timeZoneName")?.value ?? ""));
 function timeRange(ev: EventRec) {
   if (ev.dateTbd) return "Date to be decided";
   const s = fmt(ev.startsAt, ev.tz);
@@ -470,6 +478,7 @@ export function eventPage(d: EventPageData) {
   const open = ev.status !== "cancelled" && ev.status !== "done";
   const seeNames = amHost || ev.guestList === "all" || (ev.guestList === "guests" && !!g && ["yes", "maybe"].includes(g.status));
   const mapQ = place && (place.address ?? (place.hidden ? undefined : place.name));
+  const online = callView(ev, amHost || going || g?.status === "maybe");
   const self = `/e/${ev.id}`;
 
   const poster = `${ev.posterId ? `<img src="/b/${esc(ev.posterId)}" alt="">` : `<span class="emo">${esc(ev.emoji ?? "✨")}</span>`}<a class="mark" href="/">huddle</a>`;
@@ -506,13 +515,15 @@ ${maybe.length ? `<p class="muted small" style="margin-top:16px">Maybe: ${maybe.
           const total = Math.max(1, ...p.options.map((o) => (p.votes[o.id] ?? []).length));
           const mine = (o: string) => !!(who.user || g) && (p.votes[o] ?? []).some((a) => a === (who.user ? `u:${who.user.id}` : `g:${g!.id}`));
           const can = inIt && !p.closed && open;
-          return `<div class="poll" style="margin-bottom:18px"><h3 style="margin-bottom:10px">${esc(p.q)}${p.closed ? ` <span class="muted small" style="font-family:Onest;font-weight:600">closed</span>` : ""}</h3>
+          const t = p.kind === "where" ? tally(db, ev, p) : undefined;
+          const meta = (o: { id: string }) => t?.options.find((x) => x.id === o.id);
+          return `<div class="poll" style="margin-bottom:18px"><h3 style="margin-bottom:10px">${esc(p.q)}${p.closed ? ` <span class="muted small" style="font-family:Onest;font-weight:600">closed</span>` : ""}</h3>${t && !p.closed ? `<p class="muted small" style="margin:-4px 0 12px">${esc(t.decides.replace(/^./, (c) => c.toUpperCase()))}${t.closes ? `, by ${esc(t.closes)}` : ""}.</p>` : ""}${t && !t.options.length ? `<p class="muted">Nothing pitched yet.</p>` : ""}
 <form method="post" action="${self}/vote"><input type="hidden" name="poll" value="${esc(p.id)}">${p.options
             .map((o) => {
               const n = (p.votes[o.id] ?? []).length;
-              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}</span><span class="muted small">${n}</span></label>${amHost && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
+              return `<label class="opt" style="margin:0 0 8px;font-weight:500"><span class="bar" style="width:${(n / total) * 100}%"></span>${can ? `<input type="${p.multi ? "checkbox" : "radio"}" name="o" value="${esc(o.id)}"${mine(o.id) ? " checked" : ""}>` : `<span>${p.picked === o.id ? "✓" : ""}</span>`}<span>${esc(o.label)}${meta(o) ? `<span class="muted small" style="display:block;font-weight:400">${[meta(o)!.place?.cuisine, meta(o)!.place?.price, meta(o)!.place?.rating ? `★ ${meta(o)!.place!.rating}` : "", meta(o)!.why, meta(o)!.pitchedBy ? `pitched by ${firstName({ name: meta(o)!.pitchedBy! })}` : "", meta(o)!.vetoes ? `${meta(o)!.vetoes} would rather not` : ""].filter(Boolean).map(esc).join(" · ")}${meta(o)!.place?.url ? ` · <a href="${esc(meta(o)!.place!.url)}" target="_blank" rel="noopener">map / reviews</a>` : ""}</span>` : ""}</span><span class="muted small">${n}</span></label>${(amHost || (p.kind === "where" && who.user && p.decide === who.user.id)) && !p.closed ? `<button class="btn sm alt" formaction="${self}/pick" name="pick" value="${esc(o.id)}" style="margin:-2px 0 10px">Pick this</button>` : ""}`;
             })
-            .join("")}${can ? `<button class="btn sm">Vote</button>` : ""}</form></div>`;
+            .join("")}${can && p.options.length ? `<button class="btn sm">Vote</button>` : ""}</form>${p.kind === "where" && can && who.user ? `<form method="post" action="${self}/pitch" class="row" style="margin-top:10px;flex-wrap:nowrap"><input type="hidden" name="poll" value="${esc(p.id)}"><input name="pitch" maxlength="80" placeholder="Pitch a spot or a craving" required style="flex:1;min-width:0"><button class="btn sm">Pitch</button></form>` : ""}</div>`;
         })
         .join("")}</section>`
     : "";
@@ -594,8 +605,9 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 <p class="kicker">${amHost ? "You're hosting" : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
 <h1>${esc(ev.title)}</h1>
 <div class="facts">
-<div class="fact"><b>${esc(timeRange(ev))}</b>${!ev.dateTbd && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
-${place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place.address)}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}</div>` : ""}
+<div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${!ev.dateTbd && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
+${online ? `<div class="fact"><b>On ${esc(online.on)}</b>${online.how ? `<span style="display:block">${esc(online.how)}</span>` : ""}${online.url ? `<a class="btn sm" href="${esc(online.url)}" target="_blank" rel="noopener" style="margin-top:8px;text-decoration:none;color:#fff">Join on ${esc(online.on)}</a>` : `<span style="display:block">${esc(online.link ?? "")}</span>`}</div>` : ""}
+${ev.placeTbd ? `<div class="fact"><b>Where: up for a vote</b><a href="#polls">Pitch a spot</a></div>` : place ? `<div class="fact"><b>${esc(place.name)}</b>${place.address ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(place.address)}" target="_blank" rel="noopener">${esc(place.address)}</a>` : place.hidden ? `<span>${esc(place.hidden)}</span>` : mapQ ? `<a href="https://www.google.com/maps/search/?api=1&amp;query=${encodeURIComponent(mapQ)}" target="_blank" rel="noopener">Map</a>` : ""}</div>` : ""}
 <div class="fact row" style="gap:8px">${hosts.map((h) => avatar(h.name, h.photoId)).join("")}<span>Hosted by ${hosts.map((h) => `<a href="/@${esc(h.username)}">${esc(h.name)}</a>`).join(" and ")}</span></div>
 </div>
 ${rsvp}
@@ -671,11 +683,14 @@ ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <label>Place</label><input name="placeName" maxlength="80" value="${esc(ev?.place?.name)}" placeholder="Mission Bowling Club">
 <label>Address</label><input name="address" maxlength="160" value="${esc(ev?.place?.address)}">
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="hideAddress" value="1"${chk(ev?.hideAddress ?? true)}>Only show the address to people who are going</label>
+<label>Online <span class="muted" style="font-weight:400">(for friends far away; with a place too, it's hybrid)</span></label><select name="platform"><option value="">Not online</option>${CALL_PLATFORMS.map((k) => `<option value="${k}"${ev?.call?.platform === k ? " selected" : ""}>${CALLS[k].label}${k === "jitsi" ? " (Huddle makes the room)" : ""}</option>`).join("")}</select>
+<label>Join link <span class="muted" style="font-weight:400">(optional: your saved room or your agent fills it in)</span></label><input name="callUrl" maxlength="300" value="${esc(ev?.call?.url)}" placeholder="https://discord.gg/…">
+<label>How to join</label><input name="callHow" maxlength="140" value="${esc(ev?.call?.how)}" placeholder="Voice channel #game-night, bring a controller">
 <label>Details</label><textarea name="description" maxlength="2000">${esc(ev?.description)}</textarea>
 <label>Spots</label><input name="capacity" type="number" min="1" max="2000" value="${esc(ev?.capacity ?? ev?.target ?? "")}" placeholder="No limit" style="width:140px">
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="waitlist" value="1"${chk(ev?.waitlist ?? true)}>Waitlist when it's full</label>
 <label>+1s per guest</label><select name="maxPlusOnes" style="width:140px">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(ev?.maxPlusOnes ?? 0) === n ? " selected" : ""}>${n ? n : "None"}</option>`).join("")}</select>
-<label>Who can RSVP</label><select name="visibility">${[["link", "Anyone with the link"], ["friends", "Anyone with the link, and suggested to my friends"], ["invite", "Only people I invite"]].map(([v, l]) => `<option value="${v}"${(ev?.visibility ?? "link") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
+<label>Who can RSVP</label><select name="visibility">${[["invite", "Only people I invite"], ["friends", "People I invite, and suggested to my friends"], ["link", "Anyone with the link"]].map(([v, l]) => `<option value="${v}"${(ev?.visibility ?? "invite") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="approval" value="1"${chk(ev?.approval)}>I approve each RSVP that comes through the link</label>
 <label>Who sees the guest list</label><select name="guestList">${[["all", "Everyone who opens the page"], ["guests", "Only guests"], ["count", "No one, just the numbers"]].map(([v, l]) => `<option value="${v}"${(ev?.guestList ?? "all") === v ? " selected" : ""}>${l}</option>`).join("")}</select>
 <label>Questions for guests <span class="muted" style="font-weight:400">(one per line, end with * to require)</span></label><textarea name="questions" placeholder="Any food allergies?">${esc((ev?.questions ?? []).map((q) => q.q + (q.required ? "*" : "")).join("\n"))}</textarea>

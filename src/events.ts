@@ -6,6 +6,8 @@
 // booking checklist to do with its own apps, and the agent asks its human first.
 import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Post, type RSVP, type Theme, type User } from "./store.js";
 import { areFriends, DAYS, dayIdx, DEFAULT_TZ, findFriend, firstName, friendship, friendIds, iso, norm, queue, suggest, tzOf, userById } from "./social.js";
+import { safeUrl } from "./guard.js";
+import { callLabel, callView, makeCall, openWhere, resolveDecider, sweepWhere, syncCallBooking, tally, timeFor, wherePoll, type CallInput, type WhereInput } from "./online.js";
 
 const HOUR = 3_600_000;
 export type PublicUrl = (path: string) => string;
@@ -130,13 +132,11 @@ export interface Settings {
   link?: string;
   dressCode?: string;
   cohosts?: string[];
+  /** Online or hybrid: the call or stream. null takes it off. */
+  online?: CallInput | null;
 }
 
-const cleanUrl = (s?: string) => {
-  if (!s) return undefined;
-  const v = s.trim().slice(0, 300);
-  return /^https?:\/\/[^\s<>"]+$/i.test(v) ? v : fail(`"${v.slice(0, 60)}" isn't a link (it should start with https://).`);
-};
+const ANY_LINK = ["place", "tickets", "music", "call", "social"] as const;
 const handle = (s?: string) => s?.trim().replace(/^[@$]/, "").replace(/[^\w.-]/g, "").slice(0, 40) || undefined;
 
 /** Settings shared by event_plan, event_update and the web form. */
@@ -146,7 +146,7 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.emoji !== undefined) ev.emoji = [...p.emoji.trim()].slice(0, 2).join("") || undefined;
   if (p.theme) ev.theme = THEMES.includes(p.theme) ? p.theme : fail(`Themes: ${THEMES.join(", ")}.`);
   if (p.area !== undefined) ev.area = p.area.trim().slice(0, 80) || undefined;
-  if (p.place) ev.place = p.place.name.trim() ? { name: p.place.name.trim().slice(0, 80), address: p.place.address?.trim().slice(0, 160) || undefined, url: cleanUrl(p.place.url) } : undefined;
+  if (p.place) ev.place = p.place.name.trim() ? { name: p.place.name.trim().slice(0, 80), address: p.place.address?.trim().slice(0, 160) || undefined, url: safeUrl(p.place.url, ["place"], "place link") } : undefined;
   if (p.hideAddress !== undefined) ev.hideAddress = p.hideAddress;
   if (p.budgetPerPerson !== undefined) ev.budgetPerPerson = p.budgetPerPerson || undefined;
   if (p.guests !== undefined) ev.target = Math.min(Math.max(Math.round(p.guests), 1), 500);
@@ -171,8 +171,9 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.chipIn !== undefined)
     ev.chipIn = p.chipIn === null ? undefined : { amount: p.chipIn.amount || undefined, note: p.chipIn.note?.trim().slice(0, 140) || undefined, venmo: handle(p.chipIn.venmo), cashapp: handle(p.chipIn.cashapp), paypal: handle(p.chipIn.paypal) };
   if (ev.chipIn && !ev.chipIn.venmo && !ev.chipIn.cashapp && !ev.chipIn.paypal && !ev.chipIn.amount) ev.chipIn = undefined;
-  if (p.playlist !== undefined) ev.links.playlist = p.playlist ? cleanUrl(p.playlist) : undefined;
-  if (p.link !== undefined) ev.links.other = p.link ? cleanUrl(p.link) : undefined;
+  if (p.playlist !== undefined) ev.links.playlist = p.playlist ? safeUrl(p.playlist, ["music"], "playlist") : undefined;
+  if (p.link !== undefined) ev.links.other = p.link ? safeUrl(p.link, [...ANY_LINK]) : undefined;
+  if (p.online !== undefined) ev.call = makeCall(me, p.online, ev.call);
   if (p.dressCode !== undefined) ev.dressCode = p.dressCode.trim().slice(0, 80) || undefined;
   if (p.cohosts) {
     if (ev.hostId !== me.id) fail("Only the main host can change co-hosts.");
@@ -195,6 +196,8 @@ export interface PlanInput extends Settings {
   dateOptions?: string[];
   /** "Run it back": copy the settings, place and guest list of an earlier event. */
   copyFrom?: string;
+  /** Don't fix the place: everyone pitches where to go and votes (or the host or a friend picks). */
+  placeTbd?: WhereInput;
 }
 
 const readDate = (s: string) => {
@@ -212,12 +215,13 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
   const tags = inferTags(db, `${idea} ${p.title ?? ""}`, p.tags ?? src?.tags);
   const target = Math.min(Math.max(Math.round(p.guests ?? src?.target ?? 4), 1), 500);
   const again = src ? src.invites.filter((i) => i.status === "yes" && i.userId && areFriends(db, me.id, i.userId)).map((i) => i.userId!) : [];
-  const must = [...new Set([...(p.with ?? []).map((w) => findFriend(db, me, w).id), ...again])];
+  const decider = p.placeTbd ? resolveDecider(db, me, p.placeTbd.decide) : undefined;
+  const must = [...new Set([...(p.with ?? []).map((w) => findFriend(db, me, w).id), ...again, ...(decider && decider !== "vote" && decider !== "host" ? [decider] : [])])];
   const tz = tzOf(me);
   const ranked = suggest(db, me, { tags, day: dayIdx(start, tz), budget: p.budgetPerPerson, exclude: must }).filter((s) => s.score > -5);
   const shortlist = [...must, ...ranked.map((s) => s.id)].slice(0, Math.max(target * 3, target + 4, must.length));
   const lead = +start - Date.now();
-  const rsvpBy = p.rsvpBy ? readDate(p.rsvpBy) : new Date(+start - Math.max(2 * HOUR, Math.min(24 * HOUR, lead / 2)));
+  const rsvpBy = p.rsvpBy ? readDate(p.rsvpBy) : new Date(+start - Math.min(24 * HOUR, lead / 2));
   const k = kindOf(`${idea} ${p.title ?? ""}`);
   const ev: EventRec = {
     id: id("ev"),
@@ -234,7 +238,8 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     endsAt: p.endsAt ? readDate(p.endsAt).toISOString() : undefined,
     dateTbd: options.length > 1 || undefined,
     area: src?.area,
-    place: src?.place,
+    place: p.placeTbd ? undefined : src?.place,
+    call: src?.call ? { ...src.call, url: src.call.source === "huddle" ? undefined : src.call.url } : undefined,
     hideAddress: src?.hideAddress ?? true,
     budgetPerPerson: src?.budgetPerPerson,
     target,
@@ -242,7 +247,8 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     waitlist: src?.waitlist ?? true,
     approval: src?.approval ?? false,
     maxPlusOnes: src?.maxPlusOnes ?? 0,
-    visibility: src?.visibility ?? "link",
+    // Beta: plans are private to the people invited unless the host opens them up.
+    visibility: src?.visibility ?? "invite",
     guestList: src?.guestList ?? "all",
     questions: structuredClone(src?.questions ?? []),
     chipIn: structuredClone(src?.chipIn),
@@ -262,8 +268,11 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     createdAt: iso(),
     updatedAt: iso(),
   };
+  if (src?.call?.source === "huddle") ev.call = makeCall(me, { platform: src.call.platform, how: src.call.how });
   applySettings(db, me, ev, { ...p, title: undefined });
-  ev.bookings = bookingsFor(k.kind, target, ev);
+  ev.bookings = ev.call && !ev.place && !ev.area && !p.placeTbd ? [] : bookingsFor(k.kind, target, ev);
+  syncCallBooking(ev);
+  if (p.placeTbd) openWhere(db, ev, me, p.placeTbd);
   if (options.length > 1)
     ev.polls.push({
       id: id("pl"),
@@ -280,6 +289,8 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     `Invite ${target} ${target === 1 ? "person" : "people"} first: ${first.join(", ") || "(add friends first, or share the page link)"}.`,
     shortlist.length > target ? `If someone says no or doesn't answer, the next on the list gets asked: ${shortlist.slice(target, target + 4).map((x) => firstName(userById(db, x))).join(", ")}.` : "There's no one left on the list to backfill with; share the page link for more.",
     ev.dateTbd ? "Guests vote on the date; pick one with event_poll once the votes are in." : `RSVPs close ${fmt(ev.rsvpBy, ev.tz)}.`,
+    ...(ev.placeTbd ? ["Where is open: guests' agents pitch spots and vote with event_pitch. Check the tally (events) and settle it with event_pitch pick, unless the vote decides."] : []),
+    ...(ev.call && !ev.call.url ? [`Make the ${callLabel(ev.call)} link with your own tools and save it with event_update online.url; everyone going gets it in their reminders.`] : []),
     "Do the 'now' bookings, then the rest once the headcount is in. Ask before anything that costs money.",
   ];
   db.events.push(ev);
@@ -311,7 +322,9 @@ export function advise(db: DB, ev: EventRec, u: User) {
 
 export const fmt = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleString("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: tz });
 export const fmtTime = (at: string, tz: string = DEFAULT_TZ) => new Date(at).toLocaleTimeString("en-US", { hour: "numeric", minute: "2-digit", timeZone: tz });
-export const whenWhere = (ev: EventRec) => `${ev.dateTbd ? "date TBD" : fmt(ev.startsAt, ev.tz)}${ev.place ? ` at ${ev.place.name}` : ev.area ? ` in ${ev.area}` : ""}`;
+/** "Fri, Dec 26, 6:00 PM at Kaze Sushi", "… on Discord", "… where TBD": in the reader's own time zone. */
+export const whenWhere = (ev: EventRec, u?: User) =>
+  `${ev.dateTbd ? "date TBD" : timeFor(ev, ev.startsAt, u)}${ev.placeTbd ? ", place TBD" : ev.place ? ` at ${ev.place.name}` : ev.area ? ` in ${ev.area}` : ""}${ev.call ? `${ev.place || ev.area ? " and" : ""} on ${callLabel(ev.call)}` : ""}`;
 
 function newGuest(ev: EventRec, p: Partial<Invite> & Pick<Invite, "source">): Invite {
   const g: Invite = { id: id("iv"), status: "pending", wave: 0, token: secret(12), plusOnes: 0, answers: {}, invitedAt: iso(), ...p };
@@ -329,11 +342,11 @@ function inviteOne(db: DB, ev: EventRec, uid: string, wave: number, source: "wav
     kind: "invite",
     urgent: !ev.dateTbd && +new Date(ev.rsvpBy) - Date.now() < 6 * HOUR,
     title: `${host.name} invited you: ${ev.title}`,
-    text: `${ev.title}, ${whenWhere(ev)}.${ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : ""}${ev.dateTbd ? "" : ` Answer by ${fmt(ev.rsvpBy, ev.tz)}.`}`,
+    text: `${ev.title}, ${whenWhere(ev, u)}.${ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : ""}${ev.dateTbd ? "" : ` Answer by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
     eventId: ev.id,
     fromId: host.id,
     say: inviteSay(db, ev, u),
-    data: { page: url(`/i/${inv.token}`), advice: advise(db, ev, u), host: `@${host.username}` },
+    data: { page: url(`/i/${inv.token}`), advice: advise(db, ev, u), host: `@${host.username}`, ...(ev.placeTbd ? { pitchWith: `event_pitch(eventId: "${ev.id}", pitch: "...", why: "...")` } : {}) },
   });
   return inv;
 }
@@ -348,15 +361,17 @@ export function inviteSay(db: DB, ev: EventRec, u: User) {
   const overlap = [host, ...going].map((p) => ({ p, both: p.interests.filter((x) => mine.has(norm(x))) })).find((x) => x.both.length);
   const a = advise(db, ev, u);
   const poll = ev.polls.find((p) => p.kind === "date" && !p.closed);
+  const where = wherePoll(ev);
   const names = [...going.map(firstName), ...(others ? [`${others} other${others === 1 ? "" : "s"}`] : [])];
   return [
-    `Yo, ${firstName(host)} invited you to ${ev.title}, ${whenWhere(ev)}.`,
+    `Yo, ${firstName(host)} invited you to ${ev.title}, ${whenWhere(ev, u)}.`,
     poll ? `They're picking a date: ${poll.options.map((o) => o.label.replace(/,? \d+:\d+.*$/, "")).join(", ")}.` : "",
+    where ? `Where's up for grabs${where.options.length ? `: ${where.options.slice(0, 3).map((o) => o.label).join(", ")} pitched so far` : ""}. What are you feeling?` : "",
     names.length ? `${names.join(", ")} ${names.length === 1 && !others ? "is" : "are"} in${c.left <= 5 ? `, ${c.left} spot${c.left === 1 ? "" : "s"} left` : ""}.` : `You're one of the first asked.`,
     ev.budgetPerPerson ? `About $${ev.budgetPerPerson} each.` : "",
     overlap ? `${firstName(overlap.p)} is into ${overlap.both[0]} too.` : "",
     ev.questions.length ? `${firstName(host)} asks: ${ev.questions.map((q) => q.q).join(" / ")}${/[?.!]$/.test(ev.questions.at(-1)!.q) ? "" : "."}` : "",
-    a.answer === "yes" ? `${a.you} Want me to say yes?` : a.answer === "no" ? `${a.you} Want me to pass?` : `${a.you ? a.you + " " : ""}In or out?${ev.dateTbd ? "" : ` ${firstName(host)} wants to know by ${fmt(ev.rsvpBy, ev.tz)}.`}`,
+    a.answer === "yes" ? `${a.you} Want me to say yes?` : a.answer === "no" ? `${a.you} Want me to pass?` : `${a.you ? a.you + " " : ""}In or out?${ev.dateTbd ? "" : ` ${firstName(host)} wants to know by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
   ].filter(Boolean).join(" ");
 }
 
@@ -559,7 +574,8 @@ function lock(db: DB, ev: EventRec, why: "full" | "closed") {
     });
   for (const i of ev.invites.filter((x) => (x.status === "yes" || x.status === "maybe") && x.userId)) {
     const others = [firstName(userById(db, ev.hostId)), ...going.filter((g) => g !== firstName(userById(db, i.userId!)))];
-    queue(db, { userId: i.userId!, key: `event:${ev.id}:on`, kind: "event", urgent: false, title: `${ev.title} is on`, text: `${whenWhere(ev)}. Going: ${others.join(", ")}.`, say: `${ev.title} is on: ${whenWhere(ev)}, with ${others.join(", ")}.`, eventId: ev.id });
+    const u = userById(db, i.userId!);
+    queue(db, { userId: u.id, key: `event:${ev.id}:on`, kind: "event", urgent: false, title: `${ev.title} is on`, text: `${whenWhere(ev, u)}. Going: ${others.join(", ")}.`, say: `${ev.title} is on: ${whenWhere(ev, u)}, with ${others.join(", ")}.`, eventId: ev.id });
   }
 }
 
@@ -571,6 +587,7 @@ export function placeFor(ev: EventRec, canSeeAddress: boolean): { name: string; 
 
 /** Lazy clock: runs on every request instead of a cron. Expires slow invites (and backfills), closes RSVPs, sends reminders, and marks events done. */
 export function sweep(db: DB, url: PublicUrl) {
+  sweepWhere(db, url);
   const t = Date.now();
   for (const ev of db.events) {
     if (ev.status === "inviting") {
@@ -589,27 +606,38 @@ export function sweep(db: DB, url: PublicUrl) {
     const start = +new Date(ev.startsAt);
     const live = (ev.status === "locked" || ev.status === "inviting") && !ev.dateTbd;
     const going = [...hostIds(ev), ...ev.invites.filter((i) => i.status === "yes" && i.userId).map((i) => i.userId!)];
-    const remind = (key: "24h" | "2h") => {
-      ev.reminded.push(key);
+    // Reminders go to everyone going, hosts included: what it is, when (in their own time), where,
+    // and for online plans how to join, with the link.
+    // Per person, so someone who says yes after a reminder went out still gets it.
+    const remind = (key: "24h" | "2h" | "15m") => {
+      if (!ev.reminded.includes(key)) ev.reminded.push(key);
       const n = counts(ev).heads + hostIds(ev).length;
+      const call = ev.call;
+      const join = call ? (call.url ? ` Join on ${callLabel(call)}: ${call.url}${call.how ? ` (${call.how})` : ""}.` : ` It's on ${callLabel(call)}; the link isn't in yet.`) : "";
       for (const uid of going) {
+        if (db.inbox.some((x) => x.userId === uid && x.key === `remind:${ev.id}:${key}`)) continue;
+        const u = userById(db, uid);
         const g = guestOf(ev, uid);
+        const tz = u.tz ?? ev.tz;
         const mine = ev.bring.filter((b) => b.by === `u:${uid}`).map((b) => b.what);
+        const when = key === "15m" ? "starts in 15 minutes" : key === "2h" ? `starts at ${fmtTime(ev.startsAt, tz)}${tz !== ev.tz ? " your time" : ""}` : `is tomorrow, ${timeFor(ev, ev.startsAt, u)}`;
+        const fixMe = isHost(ev, uid) && call && !call.url ? ` The ${callLabel(call)} link still isn't set; want me to make it now?` : "";
         queue(db, {
           userId: uid,
           key: `remind:${ev.id}:${key}`,
           kind: "reminder",
-          urgent: key === "2h",
-          title: `${key === "2h" ? "Soon" : "Tomorrow"}: ${ev.title}`,
-          text: `${whenWhere(ev)}${ev.place?.address ? `, ${ev.place.address}` : ""}. ${n} going.`,
-          say: `${key === "2h" ? "Heads up" : "Reminder"}: ${ev.title} ${key === "2h" ? `starts at ${fmtTime(ev.startsAt, ev.tz)}` : "is tomorrow"}${ev.place ? ` at ${ev.place.name}` : ""}${ev.place?.address ? ` (${ev.place.address})` : ""}. ${n} going.${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}`,
+          urgent: key !== "24h",
+          title: `${key === "24h" ? "Tomorrow" : key === "2h" ? "Soon" : "Starting"}: ${ev.title}`,
+          text: `${whenWhere(ev, u)}${ev.place?.address ? `, ${ev.place.address}` : ""}. ${n} going.${join}`,
+          say: `${key === "24h" ? "Reminder" : "Heads up"}: ${ev.title} ${when}${ev.place ? ` at ${ev.place.name}` : ""}${ev.place?.address ? ` (${ev.place.address})` : ""}. ${n} going.${join}${mine.length ? ` You're bringing ${mine.join(", ")}.` : ""}${fixMe}`,
           eventId: ev.id,
-          data: { page: url(g ? `/i/${g.token}` : `/e/${ev.id}`) },
+          data: { page: url(g ? `/i/${g.token}` : `/e/${ev.id}`), ...(call?.url ? { join: call.url } : {}) },
         });
       }
     };
-    if (live && t < start && start - t <= 26 * HOUR && start - t > 3 * HOUR && !ev.reminded.includes("24h")) remind("24h");
-    if (live && t < start && start - t <= 2 * HOUR && !ev.reminded.includes("2h")) remind("2h");
+    if (live && t < start && start - t <= 26 * HOUR && start - t > 3 * HOUR) remind("24h");
+    if (live && t < start && start - t <= 2 * HOUR && start - t > 20 * 60_000) remind("2h");
+    if (live && ev.call && t < start && start - t <= 15 * 60_000) remind("15m");
 
     const end = ev.endsAt ? +new Date(ev.endsAt) : start + 4 * HOUR;
     if (live && t > end) {
@@ -648,6 +676,8 @@ export function hosted(db: DB, me: User, eventId: string) {
 }
 
 export interface UpdateInput extends Settings {
+  /** Open "where should we go" voting on an event that has no place yet (or replace the place). */
+  placeTbd?: WhereInput;
   startsAt?: string;
   endsAt?: string;
   rsvpBy?: string;
@@ -668,7 +698,9 @@ export function notifyGuests(db: DB, ev: EventRec, me: User, key: string, p: { t
 export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, url: PublicUrl) {
   const ev = hosted(db, me, eventId);
   const before = whenWhere(ev);
+  const hadLink = !!ev.call?.url;
   applySettings(db, me, ev, p);
+  if (p.place) (ev.placeTbd = undefined), ev.polls.filter((x) => x.kind === "where" && !x.closed).forEach((x) => (x.closed = true));
   if (p.startsAt) (ev.startsAt = readDate(p.startsAt).toISOString()), (ev.dateTbd = undefined), (ev.reminded = ev.reminded.filter((r) => r === "after"));
   if (p.endsAt) ev.endsAt = readDate(p.endsAt).toISOString();
   if (p.rsvpBy) ev.rsvpBy = readDate(p.rsvpBy).toISOString();
@@ -678,6 +710,15 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
     else if (b.what) ev.bookings.push({ id: id("bk"), what: b.what, when: b.when ?? "now", needsApproval: b.needsApproval ?? false, status: b.status ?? "todo", ref: b.ref, url: b.url, note: b.note });
     else fail(`No booking with id ${b.id}.`);
   }
+  syncCallBooking(ev);
+  if (p.placeTbd) {
+    const poll = openWhere(db, ev, me, p.placeTbd);
+    ev.place = undefined;
+    const t = tally(db, ev, poll);
+    notifyGuests(db, ev, me, `where:${poll.id}`, { title: `${ev.title}: where should we go?`, text: `${firstName(me)} wants everyone's take on where to go. ${t.decides}.`, say: `${firstName(me)} wants to figure out where to go for ${ev.title} together${poll.options.length ? `: ${poll.options.map((o) => o.label).join(", ")} so far` : ""}. What are you feeling?`, who: ["yes", "maybe", "pending"] });
+  }
+  if (ev.call?.url && !hadLink && ev.status !== "draft")
+    notifyGuests(db, ev, me, "call", { title: `${ev.title}: join link`, text: `${callLabel(ev.call)}: ${ev.call.url}`, say: `The ${callLabel(ev.call)} link for ${ev.title} is in: ${ev.call.url}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ["yes", "maybe"] });
   const note = p.note?.trim().slice(0, 280);
   if (p.cancel) {
     ev.status = "cancelled";
@@ -701,7 +742,8 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
 
 // ---------- views for agents ----------
 
-const shortPost = (p: Post) => ({ id: p.id, kind: p.kind, from: p.name, text: p.text, at: p.at, replies: p.replies.length, reactions: Object.fromEntries(Object.entries(p.reactions).map(([k, v]) => [k, v.length])) });
+// A link guest without an account isn't in anyone's circle: agents see that they posted, not what.
+const shortPost = (p: Post) => ({ id: p.id, kind: p.kind, from: p.name, text: p.by.startsWith("g:") ? "(a guest without a Huddle account posted; read it on the page)" : p.text, at: p.at, replies: p.replies.length, reactions: Object.fromEntries(Object.entries(p.reactions).map(([k, v]) => [k, v.length])) });
 
 export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
   const host = userById(db, ev.hostId);
@@ -717,14 +759,17 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     status: ev.status,
     page: url(mine ? `/i/${mine.token}` : `/e/${ev.id}`),
     hosts: [host.name, ...ev.cohosts.map((x) => userById(db, x).name)],
-    when: ev.dateTbd ? "date TBD (poll open)" : fmt(ev.startsAt, ev.tz),
+    when: ev.dateTbd ? "date TBD (poll open)" : timeFor(ev, ev.startsAt, me),
+    hostTime: !ev.dateTbd && me.tz && me.tz !== ev.tz ? `${fmt(ev.startsAt, ev.tz)} for the host (${ev.tz})` : undefined,
     startsAt: ev.startsAt,
     endsAt: ev.endsAt,
-    place: placeFor(ev, amHost || mine?.status === "yes"),
+    place: ev.placeTbd ? undefined : placeFor(ev, amHost || mine?.status === "yes"),
+    online: callView(ev, amHost || mine?.status === "yes" || mine?.status === "maybe"),
+    where: ev.polls.filter((p) => p.kind === "where").slice(-1).map((p) => tally(db, ev, p, me))[0],
     description: ev.description,
     dressCode: ev.dressCode,
     budgetPerPerson: ev.budgetPerPerson,
-    rsvpBy: ev.dateTbd ? undefined : fmt(ev.rsvpBy, ev.tz),
+    rsvpBy: ev.dateTbd ? undefined : timeFor(ev, ev.rsvpBy, me),
     headcount: `${c.heads} of ${c.cap} spots taken${c.maybe ? `, ${c.maybe} maybe` : ""}${c.pending ? `, ${c.pending} waiting` : ""}${c.waitlist ? `, ${c.waitlist} on the waitlist` : ""}`,
     going: seeNames ? [...hostIds(ev).map((h) => userById(db, h).name), ...names("yes")] : undefined,
     maybe: seeNames ? names("maybe") : undefined,
@@ -732,7 +777,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     questions: ev.questions,
     chipIn: ev.chipIn,
     links: ev.links,
-    polls: ev.polls.map((p) => ({ id: p.id, q: p.q, kind: p.kind, multi: p.multi, closed: !!p.closed, picked: p.picked, options: p.options.map((o) => ({ id: o.id, label: o.label, votes: (p.votes[o.id] ?? []).length, mine: (p.votes[o.id] ?? []).includes(`u:${me.id}`) })) })),
+    polls: ev.polls.filter((p) => p.kind !== "where").map((p) => ({ id: p.id, q: p.q, kind: p.kind, multi: p.multi, closed: !!p.closed, picked: p.picked, options: p.options.map((o) => ({ id: o.id, label: o.label, votes: (p.votes[o.id] ?? []).length, mine: (p.votes[o.id] ?? []).includes(`u:${me.id}`) })) })),
     bring: ev.bring.map((b) => ({ id: b.id, what: b.what, by: b.byName, mine: b.by === `u:${me.id}` })),
     wall: ev.posts.filter((p) => p.kind !== "rsvp").slice(-6).map(shortPost),
     photos: ev.photos.length,
@@ -743,7 +788,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
           declined: names("no"),
           noAnswer: names("expired"),
           waitlist: names("waitlist"),
-          requests: ev.invites.filter((i) => i.status === "requested").map((i) => ({ guestId: i.id, name: guestName(db, i), wants: i.wants, plusOnes: i.plusOnes, answers: i.answers, note: i.note })),
+          requests: ev.invites.filter((i) => i.status === "requested").map((i) => ({ guestId: i.id, name: guestName(db, i), wants: i.wants, plusOnes: i.plusOnes, ...(i.userId ? { answers: i.answers, note: i.note } : { answersAndNote: "On the page (guest without a Huddle account)" }) })),
           upNext: ev.shortlist.filter((x) => !ev.invites.some((i) => i.userId === x)).slice(0, 5).map((x) => userById(db, x).name),
           bookings: ev.bookings,
           steps: ev.steps,

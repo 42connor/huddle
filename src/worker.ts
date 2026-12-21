@@ -13,6 +13,9 @@ import { sqlStore } from "./store-sql.js";
 interface Env {
   HUDDLE: DurableObjectNamespace<HuddleDO>;
   PUBLIC_URL?: string;
+  FRIEND_CAP?: string;
+  JOIN_COOLDOWN_HOURS?: string;
+  CODE_USES?: string;
 }
 
 const png = makeRenderer(async () => ({ wasm, fonts: [syne7, syne8, onest4, onest6].map((f) => new Uint8Array(f as ArrayBuffer)) }));
@@ -21,7 +24,7 @@ export class HuddleDO extends DurableObject<Env> {
   app: Handler;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined });
+    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined, limits: { FRIEND_CAP: env.FRIEND_CAP, JOIN_COOLDOWN_HOURS: env.JOIN_COOLDOWN_HOURS, CODE_USES: env.CODE_USES } });
   }
   async fetch(req: Request) {
     return this.app(req, { ip: req.headers.get("cf-connecting-ip") ?? undefined });

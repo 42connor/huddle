@@ -16,6 +16,21 @@ export interface AgentRules {
   maxSpend?: number;
 }
 
+/** Where an online hangout happens. Each one only takes links from its own site. */
+export const CALL_PLATFORMS = ["zoom", "meet", "discord", "teams", "facetime", "whatsapp", "jitsi", "whereby", "twitch", "youtube"] as const;
+export type CallPlatform = (typeof CALL_PLATFORMS)[number];
+
+/** The online part of an event: a call or a stream. */
+export interface Call {
+  platform: CallPlatform;
+  /** Only hosts and people going see it. Missing while the host's agent is still making it. */
+  url?: string;
+  /** How to join, in a line: "Discord #game-night, bring a controller". */
+  how?: string;
+  /** room: the host's saved link. huddle: Huddle made it. host: the host or their agent gave it. */
+  source?: "room" | "huddle" | "host";
+}
+
 export interface Location {
   area: string; // "Mission, SF" - what friends see
   lat?: number; // rounded to 2 decimals (~1 km) before it is stored
@@ -56,6 +71,8 @@ export interface User {
   vibe?: { groupSize?: "small" | "big" | "either"; energy?: "chill" | "rowdy" | "either" };
   links: { instagram?: string; spotify?: string; website?: string };
   rules: AgentRules;
+  /** Links the person keeps reusing: their Discord server, personal Zoom room. Used when they host online. */
+  rooms: Partial<Record<CallPlatform, string>>;
   location?: Location;
   /** Things the agent knows about the person that help plan ("hates loud bars"). Friends' agents see these. */
   notes: string[];
@@ -65,6 +82,8 @@ export interface User {
   tokenHash: string;
   connectCode: string;
   connectCodeExpiresAt: string;
+  /** New connections made with the current code. It's replaced once it hits the limit. */
+  connectUses?: number;
   createdAt: string;
   lastSeenAt?: string;
 }
@@ -147,17 +166,39 @@ export interface Post {
   reactions: Record<string, Actor[]>;
 }
 
+/** A spot someone pitched: where it is and how people rate it. */
+export interface PlaceIdea {
+  name: string;
+  address?: string;
+  /** Maps or reviews link. */
+  url?: string;
+  rating?: number;
+  price?: string;
+  cuisine?: string;
+}
+
 export interface PollOption {
   id: string;
   label: string;
   /** For date polls: the start time this option stands for. */
   at?: string;
+  /** For "where" polls: who pitched it, why, and the place if it's a specific one. */
+  by?: Actor;
+  byName?: string;
+  why?: string;
+  place?: PlaceIdea;
+  /** People who'd rather not. A veto counts against an option twice as much as a vote counts for it. */
+  vetoes?: Actor[];
 }
 export interface Poll {
   id: string;
   q: string;
-  kind: "date" | "choice";
+  /** where: anyone on the event can pitch a spot or a kind of food, vote and veto. */
+  kind: "date" | "choice" | "where";
   multi: boolean;
+  /** For where polls: who settles it. "vote": the top pick wins at closesAt. "host": a host (or their agent) picks. Otherwise a user id. */
+  decide?: string;
+  closesAt?: string;
   options: PollOption[];
   votes: Record<string, Actor[]>; // optionId -> actors
   closed?: boolean;
@@ -216,6 +257,10 @@ export interface EventRec {
   dateTbd?: boolean;
   area?: string;
   place?: { name: string; address?: string; url?: string };
+  /** Set while people are still pitching where to go. */
+  placeTbd?: boolean;
+  /** Online or hybrid: the call or stream. */
+  call?: Call;
   /** Hide the street address from anyone who hasn't said yes. */
   hideAddress: boolean;
   budgetPerPerson?: number;
@@ -245,7 +290,7 @@ export interface EventRec {
   polls: Poll[];
   bring: BringItem[];
   photos: Photo[];
-  reminded: string[]; // which reminders went out: "24h", "2h", "after"
+  reminded: string[]; // which reminders went out: "24h", "2h", "15m", "after"
   createdAt: string;
   updatedAt: string;
 }
@@ -312,6 +357,7 @@ export function upgrade(db: DB): DB {
     u.links ??= {};
     u.notes ??= [];
     u.filledBy ??= {};
+    u.rooms ??= {};
   }
   for (const e of db.events) {
     e.cohosts ??= [];

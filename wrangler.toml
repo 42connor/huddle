@@ -21,3 +21,8 @@ enabled = true
 
 [vars]
 PUBLIC_URL = "https://huddle.42connor.workers.dev"
+# Beta: circles of up to 20 friends, connect codes good for 5 new friends, no join cooldown yet.
+# After the beta, set JOIN_COOLDOWN_HOURS (e.g. "24") so new accounts settle in before reaching out.
+FRIEND_CAP = "20"
+CODE_USES = "5"
+JOIN_COOLDOWN_HOURS = "0"

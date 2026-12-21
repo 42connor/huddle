@@ -1,4 +1,5 @@
 // People, friendships, the QR connect code, opt-in location and "who should I see".
+import { LIMITS, circleRoom } from "./guard.js";
 import { fail, hashToken, id, secret, shortCode, type DB, type InboxItem, type User } from "./store.js";
 
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -67,6 +68,7 @@ export function createUser(db: DB, p: { name: string; username?: string; agentNa
     spots: [],
     prompts: [],
     links: {},
+    rooms: {},
     emoji: p.emoji?.slice(0, 8),
     bio: p.bio?.slice(0, 280),
     interests: cleanList(p.interests),
@@ -86,6 +88,7 @@ export function rotateCode(db: DB, u: User) {
   let code = shortCode();
   while (db.users.some((x) => x.connectCode === code)) code = shortCode();
   u.connectCode = code;
+  u.connectUses = 0;
   u.connectCodeExpiresAt = iso(new Date(Date.now() + CONNECT_CODE_DAYS * DAY));
   return code;
 }
@@ -130,10 +133,15 @@ export function findFriend(db: DB, me: User, who: string): User {
 }
 
 export function connect(db: DB, me: User, code: string, via: "qr" | "code" = "code") {
-  const them = userByCode(db, code) ?? fail("That code didn't work. Codes last 7 days; ask them to show their QR again.");
+  const them = userByCode(db, code) ?? fail("That code didn't work. Codes last 7 days and a few uses; ask them for a fresh one (their QR, or `my_qr`).");
   if (them.id === me.id) fail("That's your own code.");
   if (areFriends(db, me.id, them.id)) return { friend: them, already: true };
+  // Beta: small private circles, and a code that wears out so a pasted link can't pull in a crowd.
+  circleRoom(db, me, friendIds(db, me.id).length);
+  circleRoom(db, them, friendIds(db, them.id).length);
   db.friendships.push({ a: me.id, b: them.id, since: iso(), via, hangouts: 0 });
+  them.connectUses = (them.connectUses ?? 0) + 1;
+  if (them.connectUses >= LIMITS.codeUses) rotateCode(db, them);
   for (const [to, other] of [[them, me], [me, them]] as const) {
     queue(db, {
       userId: to.id,
@@ -218,6 +226,7 @@ export function friendView(db: DB, me: User, f: User) {
     vibe: f.vibe,
     links: f.links,
     homeArea: f.homeArea,
+    tz: f.tz,
     availability: f.availability,
     sharedInterests: shared(me.interests, f.interests),
     location: locationFor(me, f),

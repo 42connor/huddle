@@ -29,7 +29,7 @@ export function lanUrl(port: number) {
 const MAX = 7 * 1024 * 1024;
 
 export function startNode(store: Store, opts: { port: number; host?: string; publicUrl?: string }) {
-  const app = makeApp({ store, png: nodePng, publicUrl: opts.publicUrl });
+  const app = makeApp({ store, png: nodePng, publicUrl: opts.publicUrl, limits: process.env });
   const http = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];

@@ -4,13 +4,15 @@
 //   everything else      the website: landing, join, sign-in, your page, profiles, event pages
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { buildServer, applyProfile } from "./server.js";
-import { hashToken, secret, UserError, type Blob, type DB, type EventRec, type Invite, type Store, type User } from "./store.js";
+import { CALL_PLATFORMS, hashToken, secret, UserError, type CallPlatform, type Blob, type DB, type EventRec, type Invite, type Store, type User } from "./store.js";
 import { ack, cleanList, connect, createUser, endSession, friendIds, liveCode, newSession, pending, rotateCode, userByCode, userById, userBySession, userByToken, validTz } from "./social.js";
 import { discover, fmt, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
 import { addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
 import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
 import { museInstallScript } from "./muse.js";
+import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
+import { callLabel, pickWhere, pitch } from "./online.js";
 import { ICONS } from "./icons.js";
 import type { Png } from "./render.js";
 
@@ -19,6 +21,8 @@ export interface AppOptions {
   png: Png;
   /** Fixed public address (e.g. https://huddle.example). Defaults to the address the request came in on. */
   publicUrl?: string;
+  /** Beta limits from the environment: FRIEND_CAP, JOIN_COOLDOWN_HOURS, CODE_USES. */
+  limits?: Record<string, unknown>;
 }
 export type Handler = (req: Request, info?: { ip?: string }) => Promise<Response>;
 
@@ -73,6 +77,7 @@ function limited(key: string, perMinute: number) {
 }
 
 export function makeApp(opts: AppOptions): Handler {
+  configure(opts.limits ?? {}, opts.publicUrl);
   const { store, png } = opts;
   const pngCache = new Map<string, Uint8Array>();
   const cachedPng = async (key: string, svg: () => string, width: number) => {
@@ -122,7 +127,8 @@ export function makeApp(opts: AppOptions): Handler {
       if (len > FORM_MAX) throw new HttpError(413, "That's too much text.");
       const body = await req.text();
       if (body.length > FORM_MAX) throw new HttpError(413, "That's too much text.");
-      const p = new URLSearchParams(body);
+      // The same cleaning agents' writes get: no hidden characters, HTML, markdown images or unknown links.
+      const p = new URLSearchParams([...new URLSearchParams(body)].map(([k, v]) => [k, cleanArgs(v, k)]));
       return Object.assign(Object.fromEntries(p), { _all: p });
     }
     async function upload(): Promise<Blob> {
@@ -198,12 +204,16 @@ export function makeApp(opts: AppOptions): Handler {
           const w = whoFor(db, ev, me, jar);
           const going = isHost(ev, w.user?.id) || w.guest?.status === "yes";
           const place = placeFor(ev, going);
+          const join = (going || w.guest?.status === "maybe") && ev.call?.url;
           return [
             "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Huddle//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
             `UID:${ev.id}@huddle`, `DTSTAMP:${icsDate(new Date().toISOString())}`, `DTSTART:${icsDate(ev.startsAt)}`,
             `DTEND:${icsDate(ev.endsAt ?? new Date(+new Date(ev.startsAt) + 2 * 3_600_000).toISOString())}`,
-            `SUMMARY:${ics(ev.title)}`, place ? `LOCATION:${ics([place.name, place.address].filter(Boolean).join(", "))}` : "",
-            `DESCRIPTION:${ics(url(`/e/${ev.id}`))}`, `URL:${url(`/e/${ev.id}`)}`, ev.status === "cancelled" ? "STATUS:CANCELLED" : "", "END:VEVENT", "END:VCALENDAR",
+            `SUMMARY:${ics(ev.title)}`,
+            place && !ev.placeTbd ? `LOCATION:${ics([place.name, place.address].filter(Boolean).join(", "))}` : join ? `LOCATION:${ics(join)}` : "",
+            `DESCRIPTION:${ics([join ? `Join on ${callLabel(ev.call!)}: ${join}${ev.call!.how ? ` (${ev.call!.how})` : ""}` : "", url(`/e/${ev.id}`)].filter(Boolean).join("\n"))}`, `URL:${url(`/e/${ev.id}`)}`, ev.status === "cancelled" ? "STATUS:CANCELLED" : "",
+            "BEGIN:VALARM", "ACTION:DISPLAY", `DESCRIPTION:${ics(ev.title)}`, `TRIGGER:-PT${ev.call ? 15 : 60}M`, "END:VALARM",
+            "END:VEVENT", "END:VCALENDAR",
           ].filter(Boolean).join("\r\n") + "\r\n";
         });
         return out ? text(out, 200, "text/calendar; charset=utf-8", { "content-disposition": `attachment; filename="huddle-${m[1]}.ics"` }) : text("Not found", 404);
@@ -552,8 +562,16 @@ export function makeApp(opts: AppOptions): Handler {
                 vote(ev, w, f.poll ?? "", f._all.getAll("o"));
                 return "#polls";
               case "pick":
-                pickOption(db, ev, w.user ?? fail401(), f.poll ?? "", f.pick ?? "");
+                if (ev.polls.find((p) => p.id === f.poll)?.kind === "where") pickWhere(db, ev, w.user ?? fail401(), { pollId: f.poll, pick: f.pick }, url);
+                else pickOption(db, ev, w.user ?? fail401(), f.poll ?? "", f.pick ?? "");
                 return "#polls";
+              case "pitch": {
+                const me = w.user ?? fail401();
+                canReachOut(me);
+                noSecrets(db, f.pitch ?? "");
+                pitch(db, ev, me, { pollId: f.poll, pitch: f.pitch, veto: f.veto ? [f.veto] : undefined }, url);
+                return "#polls";
+              }
               case "poll":
                 createPoll(db, ev, w.user ?? fail401(), { q: f.q, options: (f.options ?? "").split("\n").map((x) => x.trim()).filter(Boolean), multi: !!f.multi, kind: "choice" }, url);
                 return "#polls";
@@ -648,6 +666,7 @@ function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isN
     chipIn: chip.amount || chip.venmo || chip.cashapp || chip.paypal ? chip : isNew ? undefined : null,
     dressCode: f.dressCode ?? "",
     playlist: f.playlist ?? "",
+    online: (CALL_PLATFORMS as readonly string[]).includes(f.platform ?? "") ? { platform: f.platform as CallPlatform, url: f.callUrl || undefined, how: f.callHow || undefined } : isNew ? undefined : null,
   };
 }
 
