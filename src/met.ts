@@ -11,6 +11,8 @@
 //     it both ways.
 //   - Huddle hands the agent only what anyone can already see on the person's public profile, plus
 //     the shared events. Connecting still needs the other person's yes.
+//   - It's information, said next to a person. Nothing here ranks, filters, approves or declines
+//     anyone by whether they've met: no rule or setting reads it, so new faces are never worse off.
 import { fail, type DB, type EventRec, type InboxItem, type User } from "./store.js";
 import { guestOf, hostIds, isHost, myEvents, type PublicUrl } from "./events.js";
 import { timeFor } from "./online.js";
@@ -95,9 +97,7 @@ export function sharedEvents(db: DB, a: User, b: User): Shared[] {
     .sort((x, y) => y.date.localeCompare(x.date));
 }
 
-const weight = (xs: Shared[]) => xs.reduce((n, s) => n + (s.how === "both checked in" ? 2 : 1), 0);
-
-/** Everyone this person has been at an event with, strongest first. */
+/** Everyone this person has been at an event with, by name. */
 export function peopleMet(db: DB, me: User) {
   if (!metOn(me)) return [];
   const ids = new Set<string>();
@@ -108,7 +108,7 @@ export function peopleMet(db: DB, me: User) {
     .filter((u): u is User => !!u)
     .map((u) => ({ user: u, events: sharedEvents(db, me, u) }))
     .filter((x) => x.events.length)
-    .sort((x, y) => weight(y.events) - weight(x.events) || y.events[0].date.localeCompare(x.events[0].date));
+    .sort((x, y) => x.user.name.localeCompare(y.user.name));
 }
 
 /**
