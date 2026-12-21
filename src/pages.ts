@@ -94,14 +94,15 @@ document.querySelectorAll('input[name=tz]').forEach(i=>{try{i.value=Intl.DateTim
 if(document.body.dataset.needTz){try{fetch('/me/tz',{method:'POST',headers:{'content-type':'application/x-www-form-urlencoded'},body:'tz='+encodeURIComponent(Intl.DateTimeFormat().resolvedOptions().timeZone)})}catch{}}
 function shrink(file){return new Promise(r=>{if(!/^image\\//.test(file.type)||file.type==='image/gif'){r(file);return}const img=new Image();img.onload=()=>{const m=1600,s=Math.min(1,m/Math.max(img.width,img.height));const c=document.createElement('canvas');c.width=Math.round(img.width*s);c.height=Math.round(img.height*s);c.getContext('2d').drawImage(img,0,0,c.width,c.height);c.toBlob(b=>r(b?new File([b],'photo.jpg',{type:'image/jpeg'}):file),'image/jpeg',.85)};img.onerror=()=>r(file);img.src=URL.createObjectURL(file)})}
 document.querySelectorAll('form[data-upload]').forEach(f=>f.addEventListener('submit',async e=>{e.preventDefault();const inp=f.querySelector('input[type=file]');const btn=f.querySelector('button');if(!inp.files.length)return;btn.disabled=true;let n=0;for(const file of inp.files){btn.textContent='Uploading '+(++n)+' of '+inp.files.length;const fd=new FormData();fd.append('file',await shrink(file));await fetch(f.action,{method:'POST',body:fd,headers:{'x-huddle-js':'1'}})}location.reload()}));
-const onb=document.querySelector('.onb');if(onb){onb.classList.add('js');const still=matchMedia('(prefers-reduced-motion: reduce)').matches;const tabs=[...onb.querySelectorAll('.onb-tab')],scenes=[...onb.querySelectorAll('.scene')],cap=onb.querySelector('.onb-cap');let T=[];const at=(ms,f)=>T.push(setTimeout(f,ms));
-const typeOut=(el,t0)=>{const s=el.dataset.text,d=+el.dataset.dur||1200,n=Math.min(s.length,40);at(t0,()=>el.classList.add('typing'));for(let i=1;i<=n;i++)at(t0+d*i/n,()=>{el.textContent=s.slice(0,Math.ceil(s.length*i/n))});at(t0+d+300,()=>el.classList.remove('typing'));return d+300};
+const onb=document.querySelector('.onb');if(onb){onb.classList.add('js');const still=matchMedia('(prefers-reduced-motion: reduce)').matches;const tabs=[...onb.querySelectorAll('.onb-tab')],scenes=[...onb.querySelectorAll('.scene')],plats=[...onb.querySelectorAll('.plat')],cap=onb.querySelector('.onb-cap');let T=[],pi=0;const at=(ms,f)=>T.push(setTimeout(f,ms));
+const setPlat=i=>{pi=i;const b=plats[i];plats.forEach((x,j)=>{x.classList.toggle('on',j===i);x.setAttribute('aria-pressed',String(j===i))});onb.style.setProperty('--pa',b.dataset.accent);onb.querySelectorAll('.an').forEach(e=>e.textContent=b.dataset.agent);onb.querySelectorAll('img.pi').forEach(e=>{e.src=b.dataset.icon;e.alt=b.dataset.name})};
 const show=n=>{T.forEach(clearTimeout);T=[];const s=scenes[n];tabs.forEach((t,i)=>{t.classList.toggle('on',i===n);t.classList.toggle('done',i<n);t.setAttribute('aria-selected',String(i===n));const b=t.querySelector('.bar i');b.style.transition='none';b.style.transform='scaleX('+(i<n?1:0)+')'});scenes.forEach((x,i)=>x.classList.toggle('on',i===n));cap.textContent=tabs[n].querySelector('.d').textContent;
-const parts=[...s.querySelectorAll('[data-at]')],presses=[...s.querySelectorAll('[data-press]')];parts.forEach(p=>{p.classList.remove('on','typing');if(p.dataset.text)p.textContent=still?p.dataset.text:''});presses.forEach(p=>p.classList.remove('pressed'));
-if(still){parts.forEach(p=>p.classList.add('on'));presses.forEach(p=>p.classList.add('pressed'));return}
-let end=0;parts.forEach(p=>{const t=+p.dataset.at;at(t,()=>p.classList.add('on'));end=Math.max(end,t+600+(p.dataset.text?typeOut(p,t+150):0))});presses.forEach(p=>{const t=+p.dataset.press;at(t,()=>p.classList.add('pressed'));end=Math.max(end,t+600)});
-const dur=end+2400,b=tabs[n].querySelector('.bar i');b.getBoundingClientRect();requestAnimationFrame(()=>{b.style.transition='transform '+dur+'ms linear';b.style.transform='scaleX(1)'});at(dur,()=>show((n+1)%scenes.length))};
-tabs.forEach((t,i)=>t.addEventListener('click',()=>show(i)));const io2=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){io2.disconnect();show(0)}},{threshold:.3});io2.observe(onb)}
+const parts=[...s.querySelectorAll('[data-at]')],presses=[...s.querySelectorAll('[data-press]')],outs=[...s.querySelectorAll('[data-out]')];parts.forEach(p=>p.classList.remove('on'));presses.forEach(p=>p.classList.remove('pressed'));
+if(still){parts.forEach(p=>{if(!p.dataset.out)p.classList.add('on')});return}
+let end=0;const when=(list,key,f)=>list.forEach(p=>{const t=+p.dataset[key];at(t,()=>f(p));end=Math.max(end,t+700)});when(parts,'at',p=>p.classList.add('on'));when(presses,'press',p=>p.classList.add('pressed'));when(outs,'out',p=>p.classList.remove('on'));
+const dur=end+2200,b=tabs[n].querySelector('.bar i');b.getBoundingClientRect();requestAnimationFrame(()=>{b.style.transition='transform '+dur+'ms linear';b.style.transform='scaleX(1)'});at(dur,()=>{const nx=(n+1)%scenes.length;if(!nx&&plats.length)setPlat((pi+1)%plats.length);show(nx)})};
+tabs.forEach((t,i)=>t.addEventListener('click',()=>show(i)));plats.forEach((p,i)=>p.addEventListener('click',()=>{setPlat(i);show(0)}));const ph=onb.querySelector('.phone'),io2=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){io2.disconnect();show(0)}},{threshold:.6});io2.observe(ph)}
+const rv=[...document.querySelectorAll('.rv')];if(rv.length&&'IntersectionObserver' in window){document.documentElement.classList.add('rvjs');const io3=new IntersectionObserver(es=>es.forEach(e=>{if(e.isIntersecting){e.target.classList.add('in');io3.unobserve(e.target)}}),{threshold:.15});rv.forEach(x=>io3.observe(x))}
 const chat=document.querySelector('.chat:not(.onb .chat)');if(chat){const bs=[...chat.querySelectorAll('.b')];const still=matchMedia('(prefers-reduced-motion: reduce)').matches;if(still){bs.forEach(b=>b.classList.add('on'))}else{const io=new IntersectionObserver(es=>{if(es.some(e=>e.isIntersecting)){io.disconnect();bs.forEach((b,i)=>setTimeout(()=>b.classList.add('on'),400+i*900))}},{threshold:.35});io.observe(chat)}}
 `;
 
@@ -149,68 +150,81 @@ ${s.body}
 // The one prompt a new person gives their agent once Huddle is connected.
 export const SETUP_PROMPT = "Set up my Huddle. Fill in my profile from what you already know about me and only ask me about what's missing. Then check my briefing and tell me what's coming up.";
 
-// The animated "connect your agent" walkthrough. Each [data-at] part appears at that many ms into
-// its scene, [data-text] parts type themselves out, and [data-press] parts get tapped. CLIENT_JS
-// plays the scenes in a loop once the section is on screen; without JS the first scene shows whole.
-function onboarding(host: string) {
-  const ag = (t: string, at: number) => `<div class="b ag" data-at="${at}">${esc(t)}</div>`;
-  const me = (t: string, at: number, dur = 1400) => `<div class="b me" data-at="${at}" data-text="${esc(t)}" data-dur="${dur}">${esc(t)}</div>`;
+// The agents the landing page shows Huddle working with. The walkthrough plays in each one in turn.
+const PLATFORMS = [
+  { name: "Muse", agent: "Juniper", accent: "#2350F5", icon: "/icon/muse.png" },
+  { name: "Grok", agent: "Grok", accent: "#0A0A0A", icon: "/icon/grok.svg" },
+  { name: "Claude", agent: "Claude", accent: "#D97757", icon: "/icon/claude.png" },
+  { name: "ChatGPT", agent: "ChatGPT", accent: "#0A0A0A", icon: "/icon/chatgpt.png" },
+];
+
+// The animated "connect your agent" walkthrough in the hero. Each [data-at] part appears that many
+// ms into its scene, [data-press] parts get tapped and [data-out] parts go away again. CLIENT_JS
+// plays the scenes in a loop, moving to the next agent after each run; .an and img.pi follow the
+// chosen agent. Without JS the first scene shows whole.
+function walkthrough(host: string) {
+  const P = PLATFORMS[0];
+  const an = `<span class="an">${esc(P.agent)}</span>`;
+  const pi = (cls = "") => `<img class="pi ${cls}" src="${P.icon}" alt="${esc(P.name)}" width="40" height="40">`;
+  const ag = (t: string, at?: number) => `<div class="b ag"${at === undefined ? "" : ` data-at="${at}"`}>${t}</div>`;
+  const me = (t: string, at: number) => `<div class="b me" data-at="${at}">${esc(t)}</div>`;
   const tc = (t: string, at: number) => `<div class="tc" data-at="${at}"><span>⚙</span>huddle · ${esc(t)}</div>`;
-  const agentHd = `<div class="hd">${avatar("Juniper")}<span>Juniper<br><span class="muted small" style="font-weight:400">your agent</span></span></div>`;
+  const hd = `<div class="hd">${pi()}<span><b>${an}</b><br><span class="muted small" style="font-weight:400">your agent</span></span></div>`;
+  const paste = (at: number, press: number, out: number) => `<span class="paste" data-at="${at}" data-press="${press}" data-out="${out}">Paste</span>`;
   const field = (label: string, value: string, by: string, at: number) =>
-    `<div class="pf" data-at="${at}"><span class="k">${esc(label)}</span><span class="v">${esc(value)}</span><span class="by">by ${esc(by)}</span></div>`;
+    `<div class="pf" data-at="${at}"><span class="k">${esc(label)}</span><span class="v">${esc(value)}</span><span class="by">by ${by}</span></div>`;
   const steps = [
-    ["Connect", "Add Huddle to your agent", "Join, then paste your private link into Muse, Claude or ChatGPT as a custom connector. The link is your agent's key."],
-    ["Prompt", "Give it a lil prompt", "Copy the one below and send it. That's the whole setup."],
-    ["Profile", "It fills in your profile", "From what it already knows about you. It only asks about the gaps, and your friends' agents read it to plan around you."],
-    ["Events", "Then the plans start", "Friends' agents invite you and yours answers. Say what you feel like doing and it throws it."],
+    ["Connect", "Add Huddle to your agent", "Join and you get a private link. Paste it into your agent's settings as a custom connector."],
+    ["Prompt", "Paste in a lil prompt", "Copy ours and paste it into the chat. That's the whole setup."],
+    ["Profile", "It fills in your profile", "From what it already knows about you. It only asks about the gaps."],
+    ["Plans", "Then the plans start", "Friends' agents invite you and yours answers. Say what you feel like doing and it throws it."],
   ];
   const tabs = steps.map(([short, title, desc], i) =>
-    `<button type="button" class="onb-tab${i === 0 ? " on" : ""}" role="tab" aria-selected="${i === 0}" data-i="${i}"><span class="n">${i + 1}</span><span class="sh">${esc(short)}</span><span class="t">${esc(title)}</span><span class="d">${esc(desc)}</span><span class="bar"><i></i></span></button>`).join("");
+    `<button type="button" class="onb-tab${i === 0 ? " on" : ""}" role="tab" aria-selected="${i === 0}"><span class="n">${i + 1}</span><span class="sh">${esc(short)}</span><span class="t">${esc(title)}</span><span class="d">${esc(desc)}</span><span class="bar"><i></i></span></button>`).join("");
+  const plats = PLATFORMS.map((p, i) =>
+    `<button type="button" class="plat${i === 0 ? " on" : ""}" aria-pressed="${i === 0}" data-name="${esc(p.name)}" data-agent="${esc(p.agent)}" data-accent="${p.accent}" data-icon="${p.icon}"><img src="${p.icon}" alt="" width="44" height="44"><span>${esc(p.name)}</span></button>`).join("");
   const scenes = [
-    // 1. add the connector
-    `<div class="scene on" role="tabpanel"><div class="hd set"><span class="back">‹</span><b>Connectors</b></div>
+    // 1. paste the link in as a connector
+    `<div class="scene on" role="tabpanel"><div class="hd set"><span class="back">‹</span><b>Connectors</b>${pi("mini")}</div>
       <div class="list"><div class="li"><span class="ic" style="background:#2F4BEA">31</span>Calendar<span class="ok">On</span></div><div class="li"><span class="ic" style="background:#0E8A5F">@</span>Email<span class="ok">On</span></div>
-      <div class="li add" data-press="500"><span class="ic plus">+</span>Add custom connector</div></div>
-      <div class="sheet" data-at="1100"><b class="st">Add custom connector</b>
-        <label>Name</label><div class="fld"><span data-at="1500" data-text="Huddle" data-dur="500">Huddle</span></div>
-        <label>Remote MCP server URL</label><div class="fld"><span data-at="2300" data-text="${esc(host)}/mcp/u/••••••••" data-dur="1300">${esc(host)}/mcp/u/••••••••</span></div>
-        <div class="btn sm full addbtn" data-press="4000">Add</div></div>
-      <div class="toast" data-at="4500"><span class="tick">✓</span><span><b>Huddle connected</b><br><span class="small">22 tools ready for Juniper</span></span></div></div>`,
-    // 2. the prompt
-    `<div class="scene" role="tabpanel">${agentHd}<div class="chat">
-      ${me(SETUP_PROMPT, 300, 2200)}
-      ${ag("On it. Starting with what I already know about you.", 3000)}
-      ${tc("profile_get", 3700)}${tc("profile_update", 4200)}${tc("briefing", 4700)}
-      ${ag("Done most of it. One quick question for you next.", 5300)}</div></div>`,
-    // 3. the profile fills in
-    `<div class="scene" role="tabpanel">${agentHd}<div class="prof">
-      <div class="row" style="gap:12px;flex-wrap:nowrap">${avatar("Maya Lopez")}<span><b>Maya Lopez</b><br><span class="muted small">@maya · agent: Juniper</span></span></div>
+      <div class="li new" data-at="4300"><span class="ic hud">h</span>Huddle<span class="ok yes">Connected</span></div>
+      <div class="li add" data-press="700"><span class="ic plus">+</span>Add custom connector</div></div>
+      <p class="note" data-at="4900"><span class="tick">✓</span>22 Huddle tools ready for ${an}</p>
+      <div class="sheet" data-at="1200" data-out="4000"><b class="st">Add custom connector</b>
+        <label>Name</label><div class="fld"><span data-at="1700">Huddle</span></div>
+        <label>Remote MCP server URL</label><div class="fld url"><span class="val" data-at="2800">${esc(host)}/mcp/u/••••••••</span><span class="ph">https://…</span>${paste(2000, 2600, 2800)}</div>
+        <div class="btn sm full addbtn" data-press="3400">Add</div></div></div>`,
+    // 2. paste the prompt into the chat
+    `<div class="scene" role="tabpanel">${hd}<div class="chat pad">
+      ${ag("Hey Maya. What are we doing?")}
+      ${me(SETUP_PROMPT, 2500)}
+      ${ag("On it. Starting with what I already know about you.", 3300)}
+      ${tc("profile_get", 3900)}${tc("profile_update", 4300)}${tc("briefing", 4700)}
+      ${ag("Done most of it. One quick question for you next.", 5300)}</div>
+      <div class="cmp"><div class="box"><span class="txt" data-at="1450" data-out="2450">${esc(SETUP_PROMPT)}</span><span class="ph">Message ${an}</span>${paste(500, 1200, 1450)}</div><span class="send" data-press="2200">↑</span></div></div>`,
+    // 3. the profile fills itself in
+    `<div class="scene" role="tabpanel">${hd}<div class="prof">
+      <div class="row" style="gap:12px;flex-wrap:nowrap">${avatar("Maya Lopez")}<span><b>Maya Lopez</b><br><span class="muted small">@maya · agent: ${an}</span></span></div>
       <div class="pk">Into</div><div class="chips">${["climbing", "sushi", "techno", "board games"].map((c, i) => `<span class="chip" data-at="${300 + i * 250}">${c}</span>`).join("")}</div>
-      ${field("Perfect Saturday", "Bouldering, then omakase", "Juniper", 1600)}
-      ${field("Usually free", "Friday nights", "Juniper", 2200)}
-      ${field("Home base", "Mission, SF", "you", 5000)}</div>
-      <div class="chat" style="margin-top:12px">${ag("Where's home base, so I pick spots near you?", 3000)}${me("the mission", 4000, 600)}</div></div>`,
-    // 4. events roll in
-    `<div class="scene" role="tabpanel">${agentHd}<div class="chat">
+      ${field("Perfect Saturday", "Bouldering, then omakase", an, 1600)}
+      ${field("Usually free", "Friday nights", an, 2200)}
+      ${field("Home base", "Mission, SF", "you", 4700)}</div>
+      <div class="chat" style="margin-top:12px">${ag("Where's home base, so I pick spots near you?", 3000)}${me("the mission", 3900)}</div></div>`,
+    // 4. invites come in, and it hosts
+    `<div class="scene" role="tabpanel">${hd}<div class="chat">
       <div class="inv" data-at="300"><span class="sq" style="background:${THEME.tangerine.bg}">🌮</span><span><span class="small muted">Sam's agent invited you</span><br><b>Taco Tuesday</b><br><span class="small muted">Tue 7:00 PM · 4 going</span></span>
         <span class="ans"><span class="go" data-press="1400">Going</span><span>Maybe</span></span></div>
       ${ag("Told Sam's agent you're in. You're #5.", 2000)}
-      ${me("throw a board game night saturday, like 6 people", 2900, 1300)}
-      ${ag("Done. Asked Jo, Dev, Priya, Theo, Lee and Sam. The page is up.", 4700)}
-      <div class="inv ev" data-at="5400"><span class="sq" style="background:${THEME.grape.bg}">🎲</span><span><b>Game night</b><br><span class="small muted">Sat 7:00 PM · Maya's place</span><br><span class="small" style="font-weight:600">3 going so far</span></span></div></div></div>`,
+      ${me("throw a board game night saturday, like 6 people", 2900)}
+      ${ag("Done. Asked Jo, Dev, Priya, Theo, Lee and Sam. The page is up.", 4000)}
+      <div class="inv ev" data-at="4700"><span class="sq" style="background:${THEME.grape.bg}">🎲</span><span><b>Game night</b><br><span class="small muted">Sat 7:00 PM · Maya's place</span><br><span class="small" style="font-weight:600">3 going so far</span></span></div></div></div>`,
   ];
-  return `<section class="band onb" id="connect"><div class="wrap split">
-<div><h2>Set it up in two minutes.</h2>
-<div class="onb-tabs" role="tablist" aria-label="How to connect your agent">${tabs}</div>
-<p class="onb-cap muted" aria-live="polite">${esc(steps[0][2])}</p>
-<div class="pr"><div class="row" style="justify-content:space-between"><b>The prompt</b><button class="btn sm alt" data-copy="${esc(SETUP_PROMPT)}">Copy</button></div><p>${esc(SETUP_PROMPT)}</p></div>
-<p class="cta" style="margin-top:26px"><a class="btn" href="/join">Start your Huddle</a></p></div>
-<div class="phone">${scenes.join("")}</div></div></section>`;
+  return { tabs, plats, scenes: scenes.join(""), caption: steps[0][2] };
 }
 
 export function landing(me?: User, host = "") {
   const T = THEME.tomato;
+  const w = walkthrough(host.replace(/^https?:\/\//, "") || "huddle");
   const bubbles = [
     ["me", "throw a bowling night friday, like 6 people"],
     ["ag", "On it. Asking Sam, Priya, Jo, Maya, Theo and Lee first. The page is up."],
@@ -235,65 +249,88 @@ export function landing(me?: User, host = "") {
     theme: T,
     head: `<meta name="description" content="Tell your agent what you want to do. It picks who to ask, sends the invites, and your friends' agents say if they're in."><meta property="og:title" content="Huddle"><meta property="og:description" content="Your agent throws the party."><meta property="og:image" content="/card-sample.png">
 <style>
-.hero{background:var(--red);color:#FFF6EE;min-height:100svh;display:flex;flex-direction:column}
-.hero .top,.hero .in{width:100%}.hero .top a{color:#FFF6EE}.hero .wordmark{color:#FFF6EE}
-.hero .in{flex:1;display:grid;align-content:center;gap:28px;padding-bottom:60px}
-.hero h1{font-size:clamp(56px,9.5vw,136px);line-height:.92;letter-spacing:-.045em;max-width:11ch}
-.hero p{font-size:clamp(19px,2.2vw,24px);max-width:34ch;opacity:.92}
-.hero .btn{background:#FFF6EE;color:var(--red);font-size:18px;min-height:58px;padding:0 30px}
-.band{padding:110px 0}
-.band h2{font-size:clamp(40px,6vw,76px);letter-spacing:-.035em;line-height:.98;margin:0 0 20px;max-width:13ch}
-.split{display:grid;gap:48px;align-items:center}
-@media(min-width:900px){.split{grid-template-columns:1fr 1fr}}
-.phone{max-width:380px;margin:0 auto;border:2px solid var(--ink);border-radius:44px;padding:26px 16px;background:#fff;min-height:540px}
-.phone .hd{display:flex;gap:10px;align-items:center;padding:0 6px 16px;border-bottom:1.5px solid var(--line);margin-bottom:14px;font-weight:700}
+:root{--cream:#FFF6EE}
+/* hero */
+.hero{background:radial-gradient(900px 620px at 82% 18%,#FF6A4D 0%,rgba(255,106,77,0) 62%),radial-gradient(700px 520px at 0% 100%,#D9301C 0%,rgba(217,48,28,0) 60%),var(--red);color:var(--cream);min-height:100svh;display:flex;flex-direction:column;overflow:hidden;--pa:#2350F5}
+.hero .top{width:100%}.hero .top a,.hero .wordmark{color:var(--cream)}
+.hero .in{flex:1;display:grid;align-items:center;gap:44px;padding:20px 20px 64px}
+@media(min-width:960px){.hero .in{grid-template-columns:minmax(0,1.05fr) minmax(0,.95fr);gap:56px}}
+.hero h1{font-size:clamp(48px,5.6vw,86px);line-height:.92;letter-spacing:-.045em;max-width:12ch}
+.hero .lede{font-size:clamp(18px,1.6vw,21px);max-width:36ch;opacity:.92;margin:20px 0 0}
+.hero .btn{background:var(--cream);color:var(--red);font-size:17px;min-height:54px;padding:0 26px;transition:transform .2s ease,box-shadow .2s ease}
+.hero .btn:hover{transform:translateY(-2px);box-shadow:0 10px 24px -10px rgba(60,8,0,.5)}
+.hero .btn.ghost{background:transparent;color:var(--cream);box-shadow:inset 0 0 0 1.5px rgba(255,246,238,.55)}
+.hero .cta{gap:12px;margin-top:26px}
+.plats{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:26px}
+.plats .lbl{flex:0 0 100%;font-weight:600;font-size:14px;opacity:.8;margin-bottom:4px}
+.plat{all:unset;box-sizing:border-box;cursor:pointer;display:flex;align-items:center;gap:8px;padding:4px 13px 4px 4px;border-radius:999px;font-weight:600;font-size:14.5px;color:var(--cream);background:rgba(255,246,238,.1);transition:background .25s,color .25s}
+.plat img{width:32px;height:32px;border-radius:9px;transform:scale(1.18)}
+.plat:hover{background:rgba(255,246,238,.2)}.plat.on{background:var(--cream);color:var(--ink)}
+.plat:focus-visible,.onb-tab:focus-visible{outline:2px solid var(--cream);outline-offset:3px}
+/* steps */
+.onb-tabs{display:grid;margin-top:24px;max-width:480px}
+.onb-tab{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:30px 1fr;column-gap:14px;padding:12px 0;border-top:1.5px solid rgba(255,246,238,.28);position:relative}
+.onb-tab .n{grid-row:span 2;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font:800 14px Syne,sans-serif;background:rgba(255,246,238,.16);transition:background .3s,color .3s}
+.onb-tab.on .n,.onb-tab.done .n{background:var(--cream);color:var(--red)}
+.onb-tab .sh{display:none}
+.onb-tab .t{font:700 19px Syne,sans-serif;letter-spacing:-.02em;opacity:.62;transition:opacity .3s;align-self:center}
+.onb-tab.on .t,.onb-tab:hover .t{opacity:1}
+.onb-tab .d{grid-column:2;font-size:15.5px;opacity:0;max-height:0;overflow:hidden;transition:max-height .45s ease,opacity .45s ease,margin .45s ease}
+.onb-tab.on .d{max-height:100px;opacity:.88;margin-top:4px}
+.onb-tab .bar{position:absolute;left:0;right:0;top:-1.5px;height:2px;overflow:hidden}
+.onb-tab .bar i{display:block;height:100%;background:var(--cream);transform:scaleX(0);transform-origin:left}
+.onb-cap{display:none}
+/* the phone */
+.phone{max-width:380px;margin:0 auto;border:2px solid var(--ink);border-radius:44px;padding:26px 16px;background:#fff;min-height:540px;box-shadow:0 40px 80px -30px rgba(22,12,10,.35)}
+.hero .phone{color:var(--ink);border:0;box-shadow:0 0 0 8px rgba(22,12,10,.92),0 50px 90px -30px rgba(70,8,0,.65);min-height:620px;overflow:hidden;position:relative;padding:22px 16px;width:100%;display:grid;align-content:start}
+.phone .hd{display:flex;gap:10px;align-items:center;padding:0 6px 14px;border-bottom:1.5px solid var(--line);margin-bottom:14px;font-weight:700}
 .chat{display:flex;flex-direction:column;gap:10px}
 .chat .b{max-width:84%;padding:11px 15px;border-radius:20px;font-size:16px;line-height:1.35;opacity:0;transform:translateY(10px);transition:opacity .6s ease,transform .6s ease}
 .chat .b.on{opacity:1;transform:none}
 .chat .me{align-self:flex-end;background:var(--ink);color:#fff;border-bottom-right-radius:6px}
 .chat .ag{align-self:flex-start;background:var(--soft);border-bottom-left-radius:6px}
-.chat .in{align-self:flex-start;background:var(--red);color:#FFF6EE;border-bottom-left-radius:6px}
-.mini{max-width:380px;margin:0 auto;border:2px solid var(--ink);border-radius:32px;overflow:hidden;background:#fff}
-.dark{background:var(--ink);color:#FFF6EE}.dark .muted{color:#C9BFBB}
-.dark img{max-width:340px;margin:0 auto;border-radius:32px}
-/* connect-your-agent walkthrough */
-.onb .phone{min-height:620px;overflow:hidden;position:relative;padding:22px 16px;width:100%;display:grid;align-content:start}
+.chat .in{align-self:flex-start;background:var(--red);color:var(--cream);border-bottom-left-radius:6px}
 .scene{grid-area:1/1;visibility:hidden;opacity:0}.scene.on{visibility:visible;opacity:1;animation:sc .45s ease}
 @keyframes sc{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
-.onb:not(.js) .chat .b{opacity:1;transform:none}
-.onb.js [data-at]{opacity:0;transform:translateY(10px);transition:opacity .5s ease,transform .5s ease}
+.onb .chat .b:not([data-at]),.onb:not(.js) .chat .b{opacity:1;transform:none}
+.onb:not(.js) .paste,.onb:not(.js) .ph{display:none}
+.onb.js [data-at]{opacity:0;transform:translateY(10px);transition:opacity .45s ease,transform .45s ease}
 .onb.js [data-at].on{opacity:1;transform:none}
-.typing::after{content:"";display:inline-block;width:2px;height:1em;background:currentColor;margin-left:2px;vertical-align:-2px;animation:blink .8s steps(2) infinite}
-@keyframes blink{50%{opacity:0}}
-.onb-tabs{display:grid;margin:26px 0 18px}
-.onb-tab{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:34px 1fr;column-gap:14px;padding:14px 0;border-top:1.5px solid var(--line);position:relative}
-.onb-tab .n{grid-row:span 2;width:34px;height:34px;border-radius:50%;display:grid;place-items:center;font:800 15px Syne,sans-serif;background:var(--soft);color:var(--ink2);transition:background .3s,color .3s}
-.onb-tab.on .n,.onb-tab.done .n{background:var(--red);color:#FFF6EE}
-.onb-tab .sh{display:none}
-.onb-tab .t{font:700 21px Syne,sans-serif;letter-spacing:-.02em;color:var(--ink3);transition:color .3s;align-self:center}
-.onb-tab.on .t,.onb-tab:hover .t{color:var(--ink)}
-.onb-tab .d{grid-column:2;color:var(--ink2);font-size:16px;max-height:0;overflow:hidden;opacity:0;transition:max-height .45s ease,opacity .45s ease,margin .45s ease}
-.onb-tab.on .d{max-height:120px;opacity:1;margin-top:6px}
-.onb-tab .bar{position:absolute;left:0;right:0;top:-1.5px;height:2px;overflow:hidden}
-.onb-tab .bar i{display:block;height:100%;background:var(--ink);transform:scaleX(0);transform-origin:left}
-.onb-tab:focus-visible{outline:2px solid var(--ink);outline-offset:4px;border-radius:8px}
-.onb-cap{display:none}
-.pr{background:var(--soft);border-radius:22px;padding:16px 18px}.pr p{margin:10px 0 0;font-size:16px}
+[data-press]{position:relative}
+[data-press].pressed::after{content:"";position:absolute;left:50%;top:50%;width:46px;height:46px;margin:-23px 0 0 -23px;border-radius:50%;background:rgba(22,12,10,.22);animation:tap .65s ease-out forwards;pointer-events:none}
+@keyframes tap{from{transform:scale(.3);opacity:1}to{transform:scale(1.7);opacity:0}}
+.phone img.pi{width:40px;height:40px;transform:scale(1.18)}.phone img.pi.mini{width:28px;height:28px;margin-left:auto}
 .onb .hd.set{gap:12px}.onb .hd .back{font-size:28px;line-height:1;color:var(--ink3);font-weight:400}
 .onb .list{border:1.5px solid var(--line);border-radius:18px;overflow:hidden}
 .onb .li{display:flex;align-items:center;gap:12px;padding:13px 14px;border-top:1.5px solid var(--line);font-weight:600;transition:background .25s}
-.onb .li:first-child{border-top:0}.onb .li .ok{margin-left:auto;color:var(--ink3);font-weight:500;font-size:14px}.onb .li.pressed{background:var(--soft)}
+.onb .li:first-child{border-top:0}.onb .li .ok{margin-left:auto;color:var(--ink3);font-weight:500;font-size:14px}.onb .li .ok.yes{color:#0E8A5F;font-weight:700}
+.onb .li.add.pressed{background:var(--soft)}
+.onb.js .li.new{max-height:0;padding-top:0;padding-bottom:0;border-top-width:0;transition:max-height .5s ease,padding .5s ease,opacity .5s ease,background 1.6s ease}
+.onb.js .li.new.on{max-height:64px;padding-top:13px;padding-bottom:13px;border-top-width:1.5px;background:#FFF6EE}
 .onb .ic{width:30px;height:30px;border-radius:9px;display:grid;place-items:center;color:#fff;font:700 13px Onest,sans-serif;flex:0 0 auto}.onb .ic.plus{background:var(--soft);color:var(--ink);font-size:20px}
-.onb .sheet{position:absolute;left:0;right:0;bottom:0;background:#fff;border-top:1.5px solid var(--line);border-radius:28px 28px 0 0;padding:20px 18px 30px;box-shadow:0 -18px 40px rgba(22,12,10,.12)}
-.onb.js .sheet[data-at]{transform:translateY(100%);transition:opacity .3s,transform .55s cubic-bezier(.2,.8,.2,1)}.onb.js .sheet.on{transform:none}
+.onb .ic.hud{background:var(--red);color:var(--cream);font:800 17px Syne,sans-serif}
+.onb .note{display:flex;gap:10px;align-items:center;margin:16px 4px 0;font-weight:600;font-size:15px}
+.onb .tick{width:26px;height:26px;border-radius:50%;background:#0E8A5F;color:#fff;display:grid;place-items:center;font-size:14px;font-weight:800;flex:0 0 auto}
+.onb .sheet{position:absolute;left:0;right:0;bottom:0;z-index:3;background:#fff;border-radius:28px 28px 0 0;padding:20px 18px 30px;box-shadow:0 -20px 50px rgba(22,12,10,.16)}
+.onb.js .sheet[data-at]{transform:translateY(105%);opacity:1;transition:transform .55s cubic-bezier(.2,.8,.2,1)}.onb.js .sheet[data-at].on{transform:none}.onb.js .sheet[data-at]:not(.on){box-shadow:none}
 .onb .sheet .st{font:700 19px Syne,sans-serif;display:block;margin-bottom:2px}
 .onb .sheet label{margin:12px 0 6px;font-size:13px;color:var(--ink2)}
-.onb .fld{border:1.5px solid var(--line);border-radius:12px;padding:11px 12px;min-height:46px;font-size:15px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
-.onb .addbtn{margin-top:16px;transition:background .2s,transform .2s}.onb .addbtn.pressed{background:var(--red);transform:scale(.97)}
-.onb .toast{position:absolute;left:16px;right:16px;top:76px;background:var(--ink);color:#FFF6EE;border-radius:18px;padding:14px 16px;display:flex;gap:12px;align-items:center;z-index:2;line-height:1.3}
-.onb .tick{width:34px;height:34px;border-radius:50%;background:var(--red);display:grid;place-items:center;font-weight:800;flex:0 0 auto}
-.onb .chat{gap:9px}.onb .chat .b{font-size:15px}
+.onb .fld{position:relative;border:1.5px solid var(--line);border-radius:12px;padding:11px 12px;min-height:46px;font-size:15px;white-space:nowrap}
+.onb .fld.url{border-color:var(--ink)}
+.onb .fld .val{display:block;overflow:hidden;text-overflow:ellipsis}.onb .fld .val.on{animation:hl 1.2s ease}
+.onb .ph{color:var(--ink3)}.onb .val.on~.ph,.onb .txt.on~.ph{display:none}
+@keyframes hl{from{background:#FFE1A8}to{background:transparent}}
+.onb .paste{position:absolute;left:10px;bottom:calc(100% + 8px);z-index:2;background:var(--ink);color:#fff;font-weight:600;font-size:14px;padding:8px 14px;border-radius:10px;box-shadow:0 8px 20px rgba(22,12,10,.25)}
+.onb .paste::before{content:"";position:absolute;left:18px;top:100%;border:6px solid transparent;border-top-color:var(--ink)}
+.onb .paste.pressed{background:#3A2F2C}
+.onb .addbtn{margin-top:16px;background:var(--pa);transition:background .3s,transform .2s}.onb .addbtn.pressed{transform:scale(.97)}
+.onb .chat{gap:9px}.onb .chat .b{font-size:15px}.onb .chat.pad{padding-bottom:84px}
 .onb .tc{font:13px ui-monospace,Menlo,monospace;color:var(--ink3);display:flex;gap:8px;align-items:center;padding-left:6px}
+.onb .cmp{position:absolute;left:14px;right:14px;bottom:18px;display:flex;gap:8px;align-items:flex-end}
+.onb .cmp .box{position:relative;flex:1;border:1.5px solid var(--line);border-radius:22px;padding:11px 14px;font-size:15px;line-height:1.35;min-height:46px;background:#fff}
+.onb .cmp .txt{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}.onb .cmp .txt.on{animation:hl 1.2s ease}
+.onb.js .cmp .txt:not(.on){display:none}
+.onb .send{width:42px;height:42px;border-radius:50%;background:var(--pa);color:#fff;display:grid;place-items:center;font-weight:800;font-size:18px;flex:0 0 auto;transition:background .3s}
 .onb .prof{border:1.5px solid var(--line);border-radius:20px;padding:14px;line-height:1.3}
 .onb .pk{font-size:13px;color:var(--ink3);font-weight:600;margin:12px 0 6px}
 .onb .chips .chip{font-size:14px;padding:4px 11px;margin:0 4px 6px 0}
@@ -304,32 +341,51 @@ export function landing(me?: User, host = "") {
 .onb .inv .sq{width:52px;height:52px;border-radius:14px;display:grid;place-items:center;font-size:26px}
 .onb .inv .ans{grid-column:1/-1;display:grid;grid-template-columns:1fr 1fr;gap:8px}
 .onb .ans span{background:var(--soft);border-radius:12px;text-align:center;padding:8px;font-weight:600;font-size:14px;transition:background .25s,color .25s,transform .25s}
-.onb .ans .go.pressed{background:var(--red);color:#FFF6EE;transform:scale(.97)}
+.onb .ans .go.pressed{background:var(--red);color:var(--cream);transform:scale(.97)}
 .onb .inv.ev{border-color:var(--ink)}
-@media(max-width:899px){
- .onb .split{gap:14px}.onb .split>div:first-child{display:contents}
- .onb h2{order:0}.onb-tabs{order:1}.onb-cap{order:2}.onb .phone{order:3}.onb .pr{order:4;margin-top:16px}.onb .cta{order:5}
- .onb-tabs{grid-template-columns:repeat(4,1fr);gap:8px;margin:10px 0 0}
+@media(max-width:959px){
+ .hero .in{display:flex;flex-direction:column;align-items:stretch;gap:0;padding-top:24px}.hero .lead{display:contents}
+ .hero h1{order:0}.hero .lede{order:1}.plats{order:2}.onb-tabs{order:3}.onb-cap{order:4}.hero .phone{order:5;margin-top:18px}.hero .cta{order:6;margin-top:30px}
+ .onb-tabs{grid-template-columns:repeat(4,1fr);gap:8px;max-width:none}
  .onb-tab{grid-template-columns:1fr;justify-items:center;text-align:center;padding:12px 0 0;row-gap:6px}
- .onb-tab .n{grid-row:auto}.onb-tab .t,.onb-tab .d{display:none}.onb-tab .sh{display:block;font-weight:600;font-size:14px;color:var(--ink3)}.onb-tab.on .sh{color:var(--ink)}
- .onb-cap{display:block;min-height:4.5em;margin:4px 0 6px}
+ .onb-tab .n{grid-row:auto}.onb-tab .t,.onb-tab .d{display:none}.onb-tab .sh{display:block;font-weight:600;font-size:14px;opacity:.7}.onb-tab.on .sh{opacity:1}
+ .onb-cap{display:block;min-height:4.4em;margin:12px 0 4px;font-size:16px;opacity:.9}
+ .hero .phone{max-width:400px}
 }
-.foot{padding:40px 0 60px;border-top:1.5px solid var(--line);display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--ink2)}
-@media (prefers-reduced-motion: reduce){.chat .b{transition:none}}
+/* the rest of the page */
+.band{padding:120px 0}
+.band h2{font-size:clamp(40px,6vw,76px);letter-spacing:-.035em;line-height:.98;margin:0 0 20px;max-width:13ch}
+.eb{display:inline-flex;align-items:center;gap:10px;font:700 15px Syne,sans-serif;letter-spacing:.01em;color:var(--red);margin-bottom:18px}
+.eb::before{content:"";width:28px;height:2px;background:currentColor}
+.split{display:grid;gap:48px;align-items:center}
+@media(min-width:900px){.split{grid-template-columns:1fr 1fr}}
+.mini{max-width:380px;margin:0 auto;border:2px solid var(--ink);border-radius:32px;overflow:hidden;background:#fff;box-shadow:0 40px 80px -30px rgba(22,12,10,.3);transform:rotate(-1.5deg)}
+.dark{background:var(--ink);color:var(--cream)}.dark .muted{color:#C9BFBB}.dark .eb{color:#FF8A73}
+.dark img{max-width:340px;margin:0 auto;border-radius:32px;transform:rotate(2deg);box-shadow:0 40px 80px -30px rgba(0,0,0,.7)}
+.end{background:var(--red);color:var(--cream);text-align:center;padding:120px 0}
+.end h2{margin:0 auto 30px;max-width:12ch;font-size:clamp(44px,7vw,100px);letter-spacing:-.04em;line-height:.95}.end .btn{background:var(--cream);color:var(--red);font-size:18px;min-height:58px;padding:0 30px}
+.foot{padding:40px 0 60px;display:flex;justify-content:space-between;flex-wrap:wrap;gap:12px;color:var(--ink2)}
+.rvjs .rv{opacity:0;transform:translateY(28px);transition:opacity .9s ease,transform .9s cubic-bezier(.2,.8,.2,1)}
+.rvjs .rv.in{opacity:1;transform:none}
+@media (prefers-reduced-motion: reduce){.chat .b,.rvjs .rv{transition:none;transform:none}.scene.on{animation:none}}
 </style>`,
-    body: `<section class="hero"><header class="wrap top"><a class="wordmark" href="/">huddle</a><nav>${me ? `<a href="/me">Your Huddle</a>` : `<a href="/login">Sign in</a>`}</nav></header>
-<div class="wrap in"><h1>Your agent throws the party.</h1>
-<p>Tell it what you want to do. It picks who to ask, sends the invites, and your friends' agents say if they're in.</p>
-<div class="row"><a class="btn" href="${me ? "/new" : "/join"}">${me ? "Host something" : "Start your Huddle"}</a><a href="#connect" style="color:#FFF6EE;font-weight:600">How it works ↓</a></div></div></section>
+    body: `<section class="hero onb"><header class="wrap top"><a class="wordmark" href="/">huddle</a><nav>${me ? `<a href="/me">Your Huddle</a>` : `<a href="/login">Sign in</a>`}</nav></header>
+<div class="wrap in"><div class="lead"><h1>Your agent throws the party.</h1>
+<p class="lede">Tell it what you want to do. It picks who to ask, sends the invites, and your friends' agents say if they're in.</p>
+<div class="plats"><span class="lbl">Works with</span>${w.plats}</div>
+<div class="onb-tabs" role="tablist" aria-label="How to connect your agent">${w.tabs}</div>
+<p class="onb-cap" aria-live="polite">${esc(w.caption)}</p>
+<div class="row cta"><a class="btn" href="${me ? "/new" : "/join"}">${me ? "Host something" : "Start your Huddle"}</a><button type="button" class="btn ghost" data-copy="${esc(SETUP_PROMPT)}">Copy the prompt</button></div></div>
+<div class="phone" aria-label="How setting up Huddle looks in your agent">${w.scenes}</div></div></section>
 
-<section class="band"><div class="wrap split"><div><h2>You say it once.</h2><p class="muted" style="font-size:20px;max-width:30ch">Your agent knows who's into bowling, who's free Fridays and who you haven't seen in a while. When someone passes, it asks the next person.</p></div>
-<div class="phone"><div class="hd">${avatar("Juniper")}<span>Juniper<br><span class="muted small" style="font-weight:400">your agent</span></span></div>${chat}</div></div></section>
+<section class="band"><div class="wrap split"><div class="rv"><span class="eb">Planning</span><h2>You say it once.</h2><p class="muted" style="font-size:20px;max-width:30ch">Your agent knows who's into bowling, who's free Fridays and who you haven't seen in a while. When someone passes, it asks the next person.</p></div>
+<div class="phone rv"><div class="hd">${avatar("Juniper")}<span>Juniper<br><span class="muted small" style="font-weight:400">your agent</span></span></div>${chat}</div></div></section>
 
-<section class="band" style="background:var(--soft)"><div class="wrap split"><div class="mini-wrap">${sample}</div><div><h2>Every plan gets a page.</h2><p class="muted" style="font-size:20px;max-width:32ch">Send the link to anyone. RSVPs, +1s, a waitlist, polls, a bring list, photos and chip-in, all in one place. Agents and people use the same page.</p></div></div></section>
+<section class="band" style="background:var(--soft)"><div class="wrap split"><div class="mini-wrap rv">${sample}</div><div class="rv"><span class="eb">Event pages</span><h2>Every plan gets a page.</h2><p class="muted" style="font-size:20px;max-width:32ch">Send the link to anyone. RSVPs, +1s, a waitlist, polls, a bring list, photos and chip-in, all in one place. Agents and people use the same page.</p></div></div></section>
 
-<section class="band dark"><div class="wrap split"><div><h2>Scan to be friends.</h2><p class="muted" style="font-size:20px;max-width:30ch">Your card shows your name and your agent. A friend scans it and you're connected, and from then on your agents talk to each other.</p></div><img src="/card-sample.png" alt="A Huddle connect card with a QR code" width="600" height="900"></div></section>
+<section class="band dark"><div class="wrap split"><div class="rv"><span class="eb">Friends</span><h2>Scan to be friends.</h2><p class="muted" style="font-size:20px;max-width:30ch">Your card shows your name and your agent. A friend scans it and you're connected, and from then on your agents talk to each other.</p></div><img class="rv" src="/card-sample.png" alt="A Huddle connect card with a QR code" width="600" height="900"></div></section>
 
-${onboarding(host.replace(/^https?:\/\//, "") || "huddle")}
+<section class="end"><div class="wrap rv"><h2>Throw something this week.</h2><a class="btn" href="${me ? "/new" : "/join"}">${me ? "Host something" : "Start your Huddle"}</a></div></section>
 <footer class="wrap foot"><span class="wordmark" style="font-size:22px">huddle</span><span>Made by <a href="https://socialacolyte.github.io/">SocialAcolyte</a></span></footer>`,
   });
 }

@@ -11,6 +11,7 @@ import { addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost,
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
 import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
 import { museInstallScript } from "./muse.js";
+import { ICONS } from "./icons.js";
 import type { Png } from "./render.js";
 
 export interface AppOptions {
@@ -171,6 +172,8 @@ export function makeApp(opts: AppOptions): Handler {
         const b = store.getBlob(m[1]);
         return b ? bytes(b.bytes, b.type, "private, max-age=31536000, immutable") : text("Not found", 404);
       }
+      const icon = path.match(/^\/icon\/([a-z]+\.(png|svg))$/);
+      if (icon && ICONS[icon[1]]) return bytes(Uint8Array.from(atob(ICONS[icon[1]]), (c) => c.charCodeAt(0)), icon[2] === "svg" ? "image/svg+xml" : "image/png", "public, max-age=604800");
       if (path === "/card-sample.png") {
         const img = await cachedPng("sample", () => connectCardSvg({ name: "Sam Rivera", username: "sam", agentName: "Juniper", agentPlatform: "Muse", homeArea: "Mission, SF", interests: ["climbing", "tacos", "techno", "board games"], friends: 24, link: url("/join"), code: "HUDDLE" }), 600);
         return bytes(img, "image/png", "public, max-age=3600");
