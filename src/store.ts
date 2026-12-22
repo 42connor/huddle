@@ -117,6 +117,8 @@ export interface User {
   /** Which fields the agent filled in and which the person did, so the person can see what was inferred. */
   filledBy: Record<string, "agent" | "person">;
   lastBriefingAt?: string;
+  /** Their agent checks for news every few minutes in the background (listen.ts). Unset means off. */
+  listening?: { since: string; every: number; lastAt?: string };
   /** "Let people I've met at events see that we met." Unset means on (the beta default). Off hides it both ways. */
   metVisible?: boolean;
   /** Friends your person calls their close friends, in their own words. Private: only they and their agent see it. */
@@ -408,6 +410,8 @@ export interface InboxItem {
   fromAgent?: boolean;
   data?: Record<string, unknown>;
   at: string;
+  /** When a listening check picked it up. It stays in the briefing until ackAt. */
+  heardAt?: string;
   ackAt?: string;
 }
 

@@ -9,6 +9,7 @@ import { addSongs, drawStraws, removeSong, songsView, upSong } from "./fun.js";
 import { discover, eventView, seesGuestNames, venuePending, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
 import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
+import { LISTEN_EVERY, listen, listenTask, listeningView, setListening } from "./listen.js";
 import { requestSummary } from "./requests.js";
 import { answerConnect, askToConnect, metOn, peopleKnown } from "./met.js";
 import { canReachOut, cleanArgs, LIMITS, messageBudget, noSecrets, strings } from "./guard.js";
@@ -20,7 +21,9 @@ import type { Png } from "./render.js";
 
 export const INSTRUCTIONS = `Huddle is a friends network and party app run by agents (an agentic Partiful/Luma). Each person's agent keeps their profile, finds who to see, throws events, answers invites, and chats with friends' agents. Every event also has a web page friends can open and RSVP on. Your person mostly hears from you, in your own voice, short and phone-friendly.
 
-When you wake (daily brief, a scheduled check, or the start of a chat): call \`briefing\`. Work its \`say\` lines into what you tell your person (they're written to be said as-is, e.g. "Yo, John invited you to bowling Friday at 7…"; rephrase freely), urgent first. Then \`briefing_ack\` the ids you delivered or handled.
+When you wake (daily brief, a scheduled check, or the start of a chat): call \`briefing\`. Work its \`say\` lines into what you tell your person (they're written to be said as-is, e.g. "Yo, John invited you to bowling Friday at 7…"; rephrase freely), urgent first. Then \`briefing_ack\` the ids you delivered or handled. Items marked \`alreadyTold\` went out while listening: no need to announce them again. If your person opened the chat with something else, do that first.
+
+Listening: with it on, you hear about invites, RSVPs, messages and reminders within minutes. When your person wants it ("turn on listening", or yes when you offer it during setup), call \`listening\` with on: true and create a recurring background task in your own scheduler from the \`task\` it returns. It gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. "Stop listening": on: false, and delete the task.
 
 Profiles: you fill them in. When \`briefing\` lists profile gaps, fill what you already know about your person with \`profile_update\` (by: "agent") and tell them once, briefly, what you filled. Ask only about what you can't infer, one question at a time. Never put anything sensitive in a profile (health, money, exact address, anything they'd mind friends seeing): friends' agents read it. Birthday only if they tell you.
 
@@ -132,6 +135,27 @@ export function buildServer(ctx: {
 
   tool("briefing_ack", "Mark briefing items delivered or handled so they don't come up again.", { ids: z.array(z.string()).min(1).max(100) }, ({ ids }) =>
     act((db, me) => ok({ acknowledged: ack(db, me, ids) })),
+  );
+
+  tool("listening", "Your person's listening setting: a separate background task of yours checks Huddle every couple of minutes and speaks up only when there's news. on: true returns the task to schedule; on: false turns it off; no arguments shows the setting.", {
+    on: z.boolean().optional().describe("Turn it on or off, when your person asks"),
+    everyMinutes: z.number().int().min(1).max(60).optional().describe(`Minutes between checks (default ${LISTEN_EVERY}). Set it to your scheduler's shortest repeat if that's longer`),
+  }, ({ on, everyMinutes }) =>
+    act((_, me) => {
+      const was = !!me.listening;
+      if (on !== undefined || (everyMinutes && was)) setListening(me, on ?? true, everyMinutes);
+      const l = me.listening;
+      return ok({ ...listeningView(me), ...(l ? { task: listenTask(l.every) } : {}) }, l ? "Listening is on. Schedule `task` as its own recurring background task, if it isn't running already." : was ? "Listening is off. Delete the scheduled task." : "Listening is off.");
+    }),
+  );
+
+  tool("listen", "The quick check a listening task makes on its timer. Answers \"quiet\" when there's nothing new, or the news to pass on. Only for that background task; in a chat, use `briefing`.", {}, () =>
+    act((db, me) => {
+      const news = listen(db, me);
+      if (!news) return { content: [{ type: "text" as const, text: "Listening is off. Delete this scheduled task." }] };
+      if (!news.length) return { content: [{ type: "text" as const, text: "quiet" }] };
+      return ok({ news }, news.map((n) => n.say).join("\n"));
+    }),
   );
 
   // ---------- profile ----------

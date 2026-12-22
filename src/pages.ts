@@ -168,7 +168,7 @@ ${s.body}
 // ---------- landing ----------
 
 // The one prompt a new person gives their agent once Huddle is connected.
-export const SETUP_PROMPT = "Set up my Huddle. Fill in my profile from what you already know about me and only ask me about what's missing. Then check my briefing and tell me what's coming up.";
+export const SETUP_PROMPT = "Set up my Huddle. Fill in my profile from what you already know about me and only ask me about what's missing. Then check my briefing and tell me what's coming up, and turn on listening so I hear about invites right away.";
 
 // The agents the landing page shows Huddle working with. The walkthrough plays in each one in turn.
 const PLATFORMS = [
@@ -829,6 +829,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
+${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 <section class="sec"><form method="post" action="/logout"><button class="btn sm alt">Sign out</button></form></section>
 </main>`,

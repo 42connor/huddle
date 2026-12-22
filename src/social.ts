@@ -332,7 +332,8 @@ export function queue(db: DB, m: Omit<InboxItem, "id" | "at">) {
   const existing = db.inbox.find((x) => x.userId === m.userId && x.key === m.key);
   if (existing) {
     // A newer version of the same thing (an RSVP tally, an updated plan) replaces the unread one.
-    if (!existing.ackAt) Object.assign(existing, m, { at: iso() });
+    // If what it says changed, a listening agent hears it again.
+    if (!existing.ackAt) Object.assign(existing, m, { at: iso(), heardAt: existing.text === m.text && existing.title === m.title ? existing.heardAt : undefined });
     return existing;
   }
   const item: InboxItem = { id: id("in"), at: iso(), ...m };

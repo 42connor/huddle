@@ -14,6 +14,7 @@ import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, l
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
+import { setListening } from "./listen.js";
 import { makeMeetings, type MeetingConfig } from "./meetings.js";
 import { configureMaps, looksLikeMapsLink, mapsTick, originOf, pinFresh, resolvePlace, type PlaceIn } from "./maps.js";
 import { ICONS } from "./icons.js";
@@ -380,6 +381,7 @@ export function makeApp(opts: AppOptions): Handler {
           return text("Not found", 404);
         }
         if (path === "/me/ack" && method === "POST") return tx((db, me) => ack(db, me!, pending(db, me!).map((x) => x.id))), redirect("/me");
+        if (path === "/me/listening/off" && method === "POST") return tx((_, me) => setListening(me!, false)), flash("Listening is off."), redirect("/me");
         if (path === "/me/code" && method === "POST") return tx((db, me) => rotateCode(db, me!)), flash("New code made. The old QR no longer works."), redirect("/me");
         if (path === "/me/tz" && method === "POST") {
           const f = await form();

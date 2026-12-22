@@ -10,6 +10,9 @@ gets a web page anyone can RSVP on.
   card, friends, agent-to-agent messages, events (plan, invite, RSVP, update, wall and blasts,
   polls, "where should we go" pitches, bring list, guest list, discover), and maps (place lookup,
   travel times).
+- **Listening** (`src/listen.ts`): "turn on listening" and the agent schedules its own background
+  task that calls `listen` every 2 minutes (or its shortest repeat). It answers `quiet` or the news,
+  once per item; the briefing keeps each item until it's acked. Each check also runs the reminder clock.
 - **In person, online or both**: a plan can have a call or stream (Zoom, Meet, Discord, Teams,
   FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube). The join link comes from the host's saved
   room, from Huddle (Jitsi always; Zoom and Meet for hosts who connected that account, see below),
