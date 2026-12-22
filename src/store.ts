@@ -123,6 +123,9 @@ export interface User {
   metVisible?: boolean;
   /** Friends your person calls their close friends, in their own words. Private: only they and their agent see it. */
   closeFriends?: string[];
+  /** The person's other accounts share this (accounts.ts). Private: friends never see it. */
+  personId?: string;
+  accountKind?: "work" | "personal";
   tokenHash: string;
   connectCode: string;
   connectCodeExpiresAt: string;

@@ -15,6 +15,7 @@ import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
 import { setListening } from "./listen.js";
+import { accountOn, addAccount, linkAccounts, linked, setKind, unlinkAccount } from "./accounts.js";
 import { makeMeetings, type MeetingConfig } from "./meetings.js";
 import { configureMaps, looksLikeMapsLink, mapsTick, originOf, pinFresh, resolvePlace, type PlaceIn } from "./maps.js";
 import { ICONS } from "./icons.js";
@@ -91,6 +92,13 @@ export function makeApp(opts: AppOptions): Handler {
   const meet = opts.meetings?.zoom || opts.meetings?.google ? makeMeetings(opts.meetings, store) : undefined;
   /** Huddle's owners, by account id (OWNER_IDS, comma-separated). Usernames can change hands, ids can't. */
   const isOwner = (id: string) => String(opts.limits?.OWNER_IDS ?? "").split(",").map((x) => x.trim()).filter(Boolean).includes(id);
+  // Operator setting: link accounts the operator knows are one person's ("id,id"), once, at start.
+  const pair = String(opts.limits?.LINK_ACCOUNTS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (pair.length > 1)
+    store.tx((db) => {
+      const [a, ...rest] = pair.map((x) => db.users.find((u) => u.id === x));
+      for (const b of rest) if (a && b && !linked(db, a).includes(b)) linkAccounts(db, a, b);
+    });
   const pngCache = new Map<string, Uint8Array>();
   const cachedPng = async (key: string, svg: () => string, width: number) => {
     const hit = pngCache.get(key);
@@ -130,8 +138,15 @@ export function makeApp(opts: AppOptions): Handler {
     const tx = <T>(fn: (db: DB, me: User | undefined) => T) =>
       store.tx((db) => {
         sweep(db, url);
-        return fn(db, userBySession(db, jar.hs));
+        const me = userBySession(db, jar.hs);
+        // An event opens as whichever of the person's accounts is on it.
+        return fn(db, me && accountOn(db, me, path.match(/^\/e\/([\w-]+)/)?.[1]));
       });
+    /** Another account this browser was signed in to moments ago: proof the same person holds both. */
+    const joinable = (db: DB, me: User) => {
+      const o = userBySession(db, jar.hp);
+      return o && !linked(db, me).includes(o) ? o : undefined;
+    };
     const signIn = (db: DB, userId: string) => cookie("hs", newSession(db, userId, "web"), 60 * DAY);
 
     async function form(): Promise<Record<string, string> & { _all: URLSearchParams }> {
@@ -332,6 +347,9 @@ export function makeApp(opts: AppOptions): Handler {
           const me = userBySession(db, m![1], "login");
           if (!me) return false;
           endSession(db, m![1]);
+          // Already signed in as someone else here: they can link the two from their page.
+          const before = userBySession(db, jar.hs);
+          if (before && !linked(db, me).includes(before)) cookie("hp", jar.hs, 600);
           signIn(db, me.id);
           return true;
         });
@@ -341,6 +359,7 @@ export function makeApp(opts: AppOptions): Handler {
       if (path === "/logout" && method === "POST") {
         if (jar.hs) store.tx((db) => endSession(db, jar.hs));
         cookie("hs", "", 0);
+        cookie("hp", "", 0);
         return redirect("/");
       }
 
@@ -360,7 +379,7 @@ export function makeApp(opts: AppOptions): Handler {
         const withFlash = (s: string) => (fl ? s.replace(/(<header[\s\S]*?<\/header>)/, `$1<div class="wrap"><div class="flash${fl.bad ? " bad" : ""}">${fl.text.replace(/[<>&]/g, "")}</div></div>`) : s);
 
         if (path === "/me" && method === "GET")
-          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, owner: isOwner(me!.id), feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
+          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, owner: linked(db, me!).some((x) => isOwner(x.id)), joinable: joinable(db, me!), feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
         // Connect Zoom or Google so Huddle can make meeting links (see meetings.ts).
         if ((m = path.match(/^\/me\/(connect|disconnect)\/([a-z]+)(\/callback)?$/))) {
           const [, verb, prov, back] = m;
@@ -383,7 +402,45 @@ export function makeApp(opts: AppOptions): Handler {
           return text("Not found", 404);
         }
         if (path === "/me/ack" && method === "POST") return tx((db, me) => ack(db, me!, pending(db, me!).map((x) => x.id))), redirect("/me");
-        if (path === "/me/listening/off" && method === "POST") return tx((_, me) => setListening(me!, false)), flash("Listening is off."), redirect("/me");
+        if (path === "/me/listening/off" && method === "POST") return tx((db, me) => setListening(db, me!, false)), flash("Listening is off."), redirect("/me");
+        if ((m = path.match(/^\/me\/accounts\/(switch|link|add|kind|unlink)$/)) && method === "POST") {
+          const f = await form();
+          const what = m[1];
+          if (what === "add" && limited(`join:${ip}`, 6)) throw new HttpError(429, "Slow down a little.");
+          try {
+            const said = tx((db, me) => {
+              const go = (u: User) => {
+                endSession(db, jar.hs);
+                signIn(db, u.id);
+              };
+              if (what === "switch") {
+                const u = linked(db, me!).find((x) => x.id === f.to) ?? (() => { throw new UserError("That isn't one of your accounts."); })();
+                go(u);
+                return `You're @${u.username} now.`;
+              }
+              if (what === "link") {
+                const o = joinable(db, me!) ?? (() => { throw new UserError("Sign in to the other account in this browser first, then open this one's sign-in link."); })();
+                linkAccounts(db, me!, o);
+                endSession(db, jar.hp);
+                cookie("hp", "", 0);
+                return `@${o.username} and @${me!.username} are linked.`;
+              }
+              if (what === "add") {
+                const u = addAccount(db, me!, { kind: f.kind === "work" ? "work" : "personal", name: f.name, username: f.username });
+                go(u);
+                return `@${u.username} is ready. You're using it now.`;
+              }
+              if (what === "kind") return setKind(db, me!, f.kind === "work" ? "work" : "personal"), "Saved.";
+              unlinkAccount(db, me!);
+              return `@${me!.username} is on its own now. Make it an agent link below if it needs one.`;
+            });
+            flash(said);
+          } catch (e) {
+            if (!(e instanceof UserError)) throw e;
+            flash(e.message, true);
+          }
+          return redirect("/me#accounts");
+        }
         if (path === "/me/code" && method === "POST") return tx((db, me) => rotateCode(db, me!)), flash("New code made. The old QR no longer works."), redirect("/me");
         if (path === "/me/tz" && method === "POST") {
           const f = await form();
@@ -708,7 +765,7 @@ export function makeApp(opts: AppOptions): Handler {
       }
 
       if (path === "/admin" && method === "GET") {
-        const out = tx((db, me) => (me && isOwner(me.id) ? adminPage(db, me) : undefined));
+        const out = tx((db, me) => (me && linked(db, me).some((x) => isOwner(x.id)) ? adminPage(db, me) : undefined));
         if (out) return page(out);
       }
 

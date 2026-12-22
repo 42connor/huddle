@@ -9,6 +9,7 @@ import { addSongs, drawStraws, removeSong, songsView, upSong } from "./fun.js";
 import { discover, eventView, seesGuestNames, venuePending, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
 import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
+import { ACCOUNT_LIMITS, accountFor, accountView, addAccount, linked, setKind } from "./accounts.js";
 import { LISTEN_EVERY, listen, listenTask, listeningView, setListening } from "./listen.js";
 import { requestSummary } from "./requests.js";
 import { answerConnect, askToConnect, metOn, peopleKnown } from "./met.js";
@@ -26,6 +27,8 @@ When you wake (daily brief, a scheduled check, or the start of a chat): call \`b
 Listening: with it on, you hear about invites, RSVPs, messages and reminders within minutes. When your person wants it ("turn on listening", or yes when you offer it during setup), call \`listening\` with on: true and create a recurring background task in your own scheduler from the \`task\` it returns. It gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. "Stop listening": on: false, and delete the task.
 
 Profiles: you fill them in. When \`briefing\` lists profile gaps, fill what you already know about your person with \`profile_update\` (by: "agent") and tell them once, briefly, what you filled. Ask only about what you can't infer, one question at a time. Never put anything sensitive in a profile (health, money, exact address, anything they'd mind friends seeing): friends' agents read it. Birthday only if they tell you.
+
+Accounts: your person can have a work account and two personal ones (\`accounts\`), kept apart from each other: friends and colleagues see only the one they're connected to. With more than one, say which account something is for with \`account\` when it matters (a work lunch goes on the work one), and treat news from all of them as your person's.
 
 Invites: each comes with \`advice\` from your person's own rules. If \`advice.mayAnswerAlone\` is true you may answer with \`event_respond\` (by: "agent") and tell them after. Otherwise ask them, then answer. If the host asks questions, only your person can answer them.
 
@@ -67,6 +70,9 @@ const b64 = (bytes: Uint8Array) => {
   return btoa(s);
 };
 
+/** Tools that cover all of the person's accounts at once. */
+const WHOLE = new Set(["accounts", "briefing", "briefing_ack", "listen", "listening"]);
+
 export function buildServer(ctx: {
   store: Store;
   userId: string;
@@ -77,7 +83,12 @@ export function buildServer(ctx: {
   /** Platforms Huddle makes links for on this person's plans. */
   makesFor?: (db: DB, userId: string) => CallPlatform[];
 }) {
-  const { store, userId, url } = ctx;
+  const { store, url } = ctx;
+  /** The account the call being run is for: the link's own, or another of the same person's (accounts.ts). */
+  let userId = ctx.userId;
+  const several = store.tx((db) => linked(db, userById(db, ctx.userId)).length > 1);
+  /** Calls in one request run one after another, so each keeps its own account and arguments. */
+  let turn: Promise<unknown> = Promise.resolve();
   const settle = async () => {
     if (ctx.settle) await ctx.settle();
   };
@@ -94,22 +105,31 @@ export function buildServer(ctx: {
       for (const s of strings(args)) noSecrets(db, s);
       return fn(db, me);
     });
-  const tool = (name: string, description: string, inputSchema: Record<string, z.ZodType>, run: (a: any) => any, readOnly = false) =>
-    server.registerTool(name, { description, inputSchema, annotations: { readOnlyHint: readOnly } }, async (a: any) => {
+  const tool = (name: string, description: string, inputSchema: Record<string, z.ZodType>, run: (a: any) => any, readOnly = false) => {
+    server.registerTool(name, { description, inputSchema: several && !WHOLE.has(name) ? { ...inputSchema, account: z.string().max(21).optional().describe("Which of your person's accounts this is for (@handle, or 'work'). Left out: the one the event or message belongs to, else the default.") } : inputSchema, annotations: { readOnlyHint: readOnly } }, (a: any) => {
+      const mine = turn.then(() => call(a));
+      turn = mine.catch(() => undefined);
+      return mine;
+    });
+    const call = async (a: any) => {
       try {
         // Structural: every string an agent sends is cleaned before any code sees it (see guard.ts).
         const clean = cleanArgs(a ?? {});
         // Maps housekeeping (missing pins, live times for reminders about to go out): throttled, never fails.
         await mapsTick(store);
         args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
+        const as = several && !WHOLE.has(name) ? store.tx((db) => { const u = accountFor(db, userById(db, ctx.userId), { account: clean.account, eventId: clean.eventId, replyTo: clean.replyTo, friend: name === "message_send" ? clean.to : undefined }); return { id: u.id, username: u.username }; }) : undefined;
+        userId = as?.id ?? ctx.userId;
         const out = await run(clean);
+        if (as && as.id !== ctx.userId) out.content.push({ type: "text", text: `(as @${as.username})` });
         if (!readOnly) await settle();
         return out;
       } catch (e) {
         if (e instanceof UserError) return err(e);
         throw e;
       }
-    });
+    };
+  };
   /** Read a pasted Google/Apple Maps link and find the place on the map, before it's saved. */
   const placeIn = async <T extends PlaceIn>(p: T | undefined, eventId?: string): Promise<T | undefined> => {
     if (!p) return p;
@@ -128,24 +148,48 @@ export function buildServer(ctx: {
   // ---------- briefing ----------
   tool("briefing", "What to bring up with your person right now: invites (\"Yo, John invited you to…\"), RSVPs and requests on what they host, polls to vote on, host updates, reminders, messages from friends' agents, friends' birthdays, open events from friends, a friend they haven't seen in a while, and profile gaps to fill. Call when you wake or at the start of a chat. Each item has a `say` line you can use as-is.", {}, () =>
     act((db, me) => {
+      const all = linked(db, me);
+      if (all.length > 1) {
+        const each = all.map((u) => ({ account: `@${u.username}`, ...briefing(db, u, url) }));
+        const say = each.flatMap((x) => x.say.map((line) => (x.account === `@${me.username}` ? line : `(${x.account}) ${line}`)));
+        return ok({ accounts: each }, say.length ? say.join("\n") : "Nothing new on Huddle.");
+      }
       const b = briefing(db, me, url);
       return ok(b, b.say.length ? b.say.join("\n") : "Nothing new on Huddle.");
     }),
   );
 
   tool("briefing_ack", "Mark briefing items delivered or handled so they don't come up again.", { ids: z.array(z.string()).min(1).max(100) }, ({ ids }) =>
-    act((db, me) => ok({ acknowledged: ack(db, me, ids) })),
+    act((db, me) => ok({ acknowledged: linked(db, me).reduce((n, u) => n + ack(db, u, ids), 0) })),
   );
 
   tool("listening", "Your person's listening setting: a separate background task of yours checks Huddle every couple of minutes and speaks up only when there's news. on: true returns the task to schedule; on: false turns it off; no arguments shows the setting.", {
     on: z.boolean().optional().describe("Turn it on or off, when your person asks"),
     everyMinutes: z.number().int().min(1).max(60).optional().describe(`Minutes between checks (default ${LISTEN_EVERY}). Set it to your scheduler's shortest repeat if that's longer`),
   }, ({ on, everyMinutes }) =>
-    act((_, me) => {
+    act((db, me) => {
       const was = !!me.listening;
-      if (on !== undefined || (everyMinutes && was)) setListening(me, on ?? true, everyMinutes);
+      if (on !== undefined || (everyMinutes && was)) setListening(db, me, on ?? true, everyMinutes);
       const l = me.listening;
       return ok({ ...listeningView(me), ...(l ? { task: listenTask(l.every) } : {}) }, l ? "Listening is on. Schedule `task` as its own recurring background task, if it isn't running already." : was ? "Listening is off. Delete the scheduled task." : "Listening is off.");
+    }),
+  );
+
+  tool("accounts", `Your person's own accounts. One person can have ${ACCOUNT_LIMITS.work} work account and ${ACCOUNT_LIMITS.personal} personal ones, each with its own profile, friends and plans, all reached through you. No arguments lists them; 'add' makes a new one; 'kind' marks one as work or personal. Joining one that already exists is done on the website.`, {
+    action: z.enum(["list", "add", "kind"]).optional(),
+    kind: z.enum(["work", "personal"]).optional(),
+    name: z.string().max(60).optional().describe("The name on the new account (default: the same name)"),
+    username: z.string().max(21).optional().describe("The new account's handle, or the account to change with 'kind'"),
+  }, ({ action, kind, name, username }) =>
+    act((db, me) => {
+      let say = "";
+      if (action === "add") say = `Made @${addAccount(db, me, { kind: kind ?? "personal", name, username }).username}.`;
+      if (action === "kind") {
+        const u = username ? accountFor(db, me, { account: username }) : me;
+        setKind(db, u, kind ?? "personal");
+        say = `@${u.username} is ${kind ?? "personal"} now.`;
+      }
+      return ok({ accounts: linked(db, me).map((u, i) => accountView(u, i === 0)), joinExisting: `To join an account your person already has: sign in to one at ${url("/login")}, then open the other one's sign-in link (web_link) in the same browser and tap Link.` }, say || undefined);
     }),
   );
 
@@ -744,6 +788,7 @@ export function applyProfile(db: DB, me: User, a: any) {
   if (a.agentPlatform) (me.agent.platform = String(a.agentPlatform).trim().slice(0, 20)), mark("agentPlatform");
   for (const k of ["emoji", "bio", "pronouns", "job", "food", "homeArea", "availability"] as const)
     if (a[k] !== undefined) set(k, String(a[k]).trim().slice(0, k === "bio" ? 280 : 200) || undefined);
+  if (a.tz !== undefined) for (const u of linked(db, me)) u.tz = validTz(a.tz) ?? u.tz;
   if (a.tz !== undefined) set("tz", validTz(a.tz) ?? (() => { throw new UserError(`"${a.tz}" isn't a time zone like America/Los_Angeles.`); })());
   if (a.birthday !== undefined) set("birthday", /^\d{2}-\d{2}$/.test(a.birthday) ? a.birthday : undefined);
   if (a.interests) set("interests", cleanList(a.interests));

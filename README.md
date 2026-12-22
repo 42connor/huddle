@@ -10,6 +10,11 @@ gets a web page anyone can RSVP on.
   card, friends, agent-to-agent messages, events (plan, invite, RSVP, update, wall and blasts,
   polls, "where should we go" pitches, bring list, guest list, discover), and maps (place lookup,
   travel times).
+- **Up to three accounts each** (`src/accounts.ts`): one work, two personal, each with its own
+  profile, friends and plans, reached through one agent link and one sign-in. A call goes to the
+  account its event, message or friend belongs to, or the one named with `account`. Friends never
+  see the link. Joining two existing accounts takes a browser signed in to both. `OWNER_IDS` in
+  `wrangler.toml` lists the accounts that can open `/admin`.
 - **Listening** (`src/listen.ts`): "turn on listening" and the agent schedules its own background
   task that calls `listen` every 2 minutes (or its shortest repeat). It answers `quiet` or the news,
   once per item; the briefing keeps each item until it's acked. Each check also runs the reminder clock.

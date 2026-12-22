@@ -1050,5 +1050,59 @@ ok(admHtml.includes("Last active") && admHtml.includes("Interests") && everyone.
 ok((await lisaB.go("/admin")).status === 404 && (await browser().go("/admin")).status === 404, "everyone else gets Not found");
 ok((await (await connorB.go("/me")).text()).includes('href="/admin"') && !(await (await lisaB.go("/me")).text()).includes('href="/admin"'), "only the owner's page links to it");
 
+// ---------- 27. accounts ----------
+console.log("\n27. One person, up to three accounts");
+{
+const signIn = async (b: ReturnType<typeof browser>, a: typeof sam) => { const l = new URL((await a("web_link")).data.link); return b.go(l.pathname + l.search); };
+const moA = await newbie("Mo Twice"), moB = await newbie("Mo Again"), eve = await newbie("Eve Other");
+await moB("connect", { code: connorCode() });
+await moB("profile_update", { by: "person", tz: "Australia/Adelaide" });
+const inv = await connor("event_plan", { idea: "drinks", title: "Two hats", startsAt: hrs(30), with: ["Mo"], guests: 1, place: { name: "Exchange" } });
+await connor("event_invite", { eventId: inv.data.id });
+ok(!/Two hats/.test(heard(await moA("briefing"))), "before linking, the first account can't see the second's invite");
+await assert.rejects(moA("event_respond", { eventId: inv.data.id, answer: "yes", by: "person" }));
+const moW = browser();
+await signIn(moW, moB);
+ok(!(await (await moW.go("/me")).text()).includes("/me/accounts/link"), "one sign-in offers nothing to link");
+await signIn(moW, moA);
+ok((await (await moW.go("/me")).text()).includes("Link @moagain"), "signing in to the second in the same browser offers to link them");
+const eveW = browser();
+await signIn(eveW, eve);
+await eveW.go("/me/accounts/link", { form: {} });
+const idOf = (n: string) => store.tx((db) => db.users.find((u) => u.username === n)!.id);
+await eveW.go("/me/accounts/switch", { form: { to: idOf("motwice") } });
+ok((await eve("accounts")).data.accounts.length === 1 && (await (await eveW.go("/me")).text()).includes("@eveother"), "nobody can link or switch to an account they aren't signed in to");
+await moW.go("/me/accounts/link", { form: {} });
+r = await moA("accounts");
+ok(r.data.accounts.length === 2 && r.data.accounts[0].account === "@motwice" && r.data.accounts[0].default, "once linked, one agent link reaches both");
+r = await moA("briefing");
+ok(/\(@moagain\).*Two hats/.test(r.say), "the briefing covers both, and says which account");
+await moA("listening", { on: true });
+ok((await moA("listen")).data.news.some((x: any) => x.account === "@moagain" && /Two hats/.test(x.say)) && heard(await moB("listen")) === "quiet", "listening hears both, once");
+r = await moA("event_respond", { eventId: inv.data.id, answer: "yes", by: "person" });
+ok(r.raw.content.at(-1).text === "(as @moagain)" && (await evOf(connor, inv.data.id)).headcount.startsWith("1 of"), "answering goes out from the account that was invited");
+r = await moA("message_send", { to: "Connor", text: "See you there", audience: "person" });
+ok(r.raw.content.at(-1).text === "(as @moagain)", "a message goes from the account that's friends with them");
+ok((await moA("profile_get")).data.tz === "Australia/Adelaide", "the time zone is the person's, on every account");
+await assert.rejects(moA("profile_get", { account: "@connor" }), /Your person's accounts are/);
+ok(true, "an agent can't name someone else's account");
+await assert.rejects(moA("connect", { code: store.tx((db) => liveCode(db, db.users.find((u) => u.username === "moagain")!)) }), /your own code/);
+const seen = JSON.stringify((await connor("friends")).data) + (await (await connorB.go("/@moagain")).text());
+ok(!/motwice|personId|accountKind/i.test(seen), "friends can't see that the accounts are linked");
+ok((await (await moW.go(`/e/${inv.data.id}`)).text()).includes("Two hats") && !/Not open yet/.test(await (await moW.go(`/e/${inv.data.id}`)).text()), "the event page opens as the invited account");
+await assert.rejects(moA("accounts", { action: "add", kind: "personal" }), /two personal/);
+r = await moA("accounts", { action: "add", kind: "work", username: "mo.work" });
+ok(r.data.accounts.length === 3 && r.data.accounts.some((x: any) => x.account === "@mo.work" && x.kind === "work"), "a work account makes three");
+await assert.rejects(moA("accounts", { action: "add", kind: "work" }), /already have a work/);
+await assert.rejects(moA("accounts", { action: "kind", username: "mo.work", kind: "personal" }), /two personal/);
+ok((await moA("profile_get", { account: "work" })).data.username === "mo.work", "'work' picks the work account");
+await moW.go("/me/accounts/switch", { form: { to: idOf("mo.work") } });
+ok((await (await moW.go("/me")).text()).includes("@mo.work. Your agent"), "the website switches between them");
+await moW.go("/me/accounts/unlink", { form: {} });
+ok((await moA("accounts")).data.accounts.length === 2 && (await (await moW.go("/me")).text()).includes("@mo.work. Your agent"), "unlinking takes one out, and it still works on its own");
+process.env.OWNER_IDS = idOf("moagain");
+ok((await signIn(browser(), moA)).status === 303 && await (async () => { const b = browser(); await signIn(b, moA); return (await b.go("/admin")).status === 200; })(), "an owner can open admin from any of their accounts");
+}
+
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

@@ -154,7 +154,7 @@ export function findFriend(db: DB, me: User, who: string): User {
 
 export function connect(db: DB, me: User, code: string, via: "qr" | "code" = "code") {
   const them = userByCode(db, code) ?? fail("That code didn't work. Codes last 7 days and a few uses; ask them for a fresh one (their QR, or `my_qr`).");
-  if (them.id === me.id) fail("That's your own code.");
+  if (them.id === me.id || (me.personId && them.personId === me.personId)) fail("That's your own code.");
   if (areFriends(db, me.id, them.id)) return { friend: them, already: true };
   befriend(db, me, them, via);
   // Beta: a code that wears out so a pasted link can't pull in a crowd.

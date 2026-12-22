@@ -6,6 +6,7 @@ import { esc, THEME } from "./card.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
 import { requestCard, requestSummary } from "./requests.js";
 import { openIn, songList } from "./fun.js";
+import { ACCOUNT_LIMITS, kindOf, linked } from "./accounts.js";
 import { canSelfJoin, venueBooking, venuePending, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
@@ -805,7 +806,19 @@ function callAccounts(list: CallAccount[]) {
 ${list.map((a) => `<div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:center;margin-top:12px"><span style="flex:1;min-width:0"><b>${esc(a.label)}</b><br><span class="muted">${a.connected ? `Connected${a.email ? ` as ${esc(a.email)}` : ""}. Huddle makes ${esc(a.makes)}.` : `Huddle can make ${esc(a.makes)}.`}</span></span>${a.connected ? `<form method="post" action="/me/disconnect/${esc(a.provider)}" data-confirm="Disconnect ${esc(a.label)}? Links Huddle already made keep working." style="flex-shrink:0"><button class="btn sm alt">Disconnect</button></form>` : `<a class="btn sm" style="flex-shrink:0" href="/me/connect/${esc(a.provider)}">Connect ${esc(a.label)}</a>`}</div>`).join("")}</section>`;
 }
 
-export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[]; owner?: boolean }) {
+/** The person's accounts: switch, add, link one they already have, or take one out. */
+function accountsSection(db: DB, me: User, joinable?: User) {
+  const all = linked(db, me);
+  const room = (["work", "personal"] as const).filter((k) => all.filter((u) => kindOf(u) === k).length < ACCOUNT_LIMITS[k]);
+  const other = kindOf(me) === "work" ? "personal" : "work";
+  return `<section class="sec" id="accounts"><h2>Your accounts</h2><p class="muted">One for work and two personal, each with its own profile, friends and plans. Your agent reaches them all. Friends can't see that they're linked.</p>
+${joinable ? `<form method="post" action="/me/accounts/link" data-confirm="Link @${esc(joinable.username)} and @${esc(me.username)}? Signing in to either one will open both." style="margin:14px 0"><p>This browser was just signed in as <b>@${esc(joinable.username)}</b>. If both are yours, link them.</p><button class="btn sm">Link @${esc(joinable.username)}</button></form>` : ""}
+${all.map((u) => `<div class="row" style="justify-content:space-between;margin-top:10px"><span style="overflow-wrap:anywhere"><b>@${esc(u.username)}</b> <span class="muted">${esc(u.name)}, ${kindOf(u)}</span></span>${u.id === me.id ? `<span class="muted">You're here</span>` : `<form method="post" action="/me/accounts/switch"><input type="hidden" name="to" value="${esc(u.id)}"><button class="btn sm alt">Switch</button></form>`}</div>`).join("")}
+<div class="row" style="margin-top:14px">${room.includes(other) || all.length === 1 ? `<form method="post" action="/me/accounts/kind"><input type="hidden" name="kind" value="${other}"><button class="btn sm alt">Make @${esc(me.username)} ${other}</button></form>` : ""}${all.length > 1 ? `<form method="post" action="/me/accounts/unlink" data-confirm="Take @${esc(me.username)} out of your linked accounts? It keeps its friends and plans."><button class="btn sm alt">Unlink @${esc(me.username)}</button></form>` : ""}</div>
+${room.length ? `<details style="margin-top:14px"><summary style="cursor:pointer">Add an account</summary><form method="post" action="/me/accounts/add" style="margin-top:10px"><label>Kind<select name="kind">${room.map((k) => `<option value="${k}">${k === "work" ? "Work" : "Personal"}</option>`).join("")}</select></label><label>Name<input name="name" maxlength="60" value="${esc(me.name)}"></label><label>Username<input name="username" maxlength="20" placeholder="optional"></label><p style="margin-top:12px"><button class="btn sm">Add account</button></p></form><p class="hint">Already have another one? Open its sign-in link in this browser and you can link it here.</p></details>` : ""}</section>`;
+}
+
+export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[]; owner?: boolean; joinable?: User }) {
   const { db, me, url } = d;
   const friends = friendIds(db, me.id).map((f) => userById(db, f)).sort((a, b) => a.name.localeCompare(b.name));
   const card = (ev: EventRec) => {
@@ -819,7 +832,7 @@ export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?
     me,
     needTz: !me.tz,
     body: `<main class="center" style="max-width:640px">
-<div class="row" style="gap:16px;flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<div><h1 style="font-size:40px">${esc(firstName(me))}</h1><p class="muted" style="margin:4px 0 0">@${esc(me.username)}. Your agent is ${esc(me.agent.name)}.</p></div></div>
+<div class="row" style="gap:16px;flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<div style="min-width:0;overflow-wrap:anywhere"><h1 style="font-size:40px">${esc(firstName(me))}</h1><p class="muted" style="margin:4px 0 0">@${esc(me.username)}. Your agent is ${esc(me.agent.name)}.</p></div></div>
 <p class="row" style="margin-top:18px"><a class="btn" href="/new">Host something</a><a class="btn alt" href="/me/profile">Edit profile</a><a class="btn alt" href="/@${esc(me.username)}">View profile</a></p>
 ${d.newKey ? agentSetup(d.newKey.mcpUrl, d.newKey.scriptUrl) : ""}
 <section class="sec"><h2>Coming up</h2>${d.events.map(card).join("") || `<p class="muted">Nothing yet. Host something, or tell your agent what you feel like doing.</p>`}</section>
@@ -830,6 +843,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
 ${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
+${accountsSection(db, me, d.joinable)}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 ${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}
 <section class="sec"><form method="post" action="/logout"><button class="btn sm alt">Sign out</button></form></section>
@@ -922,6 +936,7 @@ export function adminPage(db: DB, me: User) {
     ["Friends", friendIds(db, u.id).map((f) => `@${userById(db, f).username}`).join(", ") || "none"],
     ["Hosting", db.events.filter((e) => isHost(e, u.id)).map((e) => `${e.title} (${e.status})`).join(", ") || "nothing"],
     ["Invited to", db.events.filter((e) => guestOf(e, u.id)).map((e) => `${e.title} (${guestOf(e, u.id)!.status})`).join(", ") || "nothing"],
+    ["Account", kindOf(u)], ["Same person", linked(db, u).slice(1).map((x) => `@${x.username}`).join(", ")],
     ["Bio", u.bio], ["Pronouns", u.pronouns], ["Work", u.job], ["Area", u.homeArea], ["Time zone", u.tz], ["Birthday", birthdayLabel(u.birthday)],
     ["Interests", u.interests.join(", ")], ["Favourite spots", u.spots.join(", ")], ["Food", u.food], ["Usually free", u.availability],
     ["Prompts", u.prompts.map((p) => `${p.q}: ${p.a}`).join(" / ")], ["Notes", u.notes.join(", ")],
