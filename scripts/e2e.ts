@@ -1038,5 +1038,17 @@ ok(r.data.everyMinutes === 15, "the interval follows what the agent's scheduler 
 await lisaB.go("/me/listening/off", { form: {} });
 ok(/off/.test(heard(await lisa("listen"))), "turning it off on her page tells a leftover task to delete itself");
 
+// ---------- 26. admin ----------
+console.log("\n26. Admin");
+ok((await connorB.go("/admin")).status === 404, "with no owner set, nobody has an admin page");
+process.env.OWNER_IDS = store.tx((db) => db.users.find((u) => u.username === "connor")!.id);
+const adm = await connorB.go("/admin");
+const admHtml = await adm.text();
+const everyone = store.tx((db) => db.users.map((u) => ({ name: u.username, hash: u.tokenHash, code: u.connectCode })));
+ok(adm.status === 200 && everyone.every((u) => admHtml.includes(`<b>@${u.name}</b>`)), "the owner sees every account");
+ok(admHtml.includes("Last active") && admHtml.includes("Interests") && everyone.every((u) => !admHtml.includes(u.hash) && !admHtml.includes(u.code)), "with details, and no keys or connect codes");
+ok((await lisaB.go("/admin")).status === 404 && (await browser().go("/admin")).status === 404, "everyone else gets Not found");
+ok((await (await connorB.go("/me")).text()).includes('href="/admin"') && !(await (await lisaB.go("/me")).text()).includes('href="/admin"'), "only the owner's page links to it");
+
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

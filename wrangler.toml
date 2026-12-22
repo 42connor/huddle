@@ -26,3 +26,5 @@ PUBLIC_URL = "https://huddle.42connor.workers.dev"
 FRIEND_CAP = "20"
 CODE_USES = "5"
 JOIN_COOLDOWN_HOURS = "0"
+# Accounts that can open /admin (every account and its details).
+OWNER_IDS = "u_Id_cuPAm"

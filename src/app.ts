@@ -10,7 +10,7 @@ import { addSongs, drawStraws, removeSong, songsText, upSong } from "./fun.js";
 import { discover, fmt, isSettled, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
 import { actor, addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
-import { CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
+import { adminPage, CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
@@ -89,6 +89,8 @@ export function makeApp(opts: AppOptions): Handler {
   configureMaps(opts.maps ?? opts.limits ?? {}, opts.publicUrl);
   const { store, png } = opts;
   const meet = opts.meetings?.zoom || opts.meetings?.google ? makeMeetings(opts.meetings, store) : undefined;
+  /** Huddle's owners, by account id (OWNER_IDS, comma-separated). Usernames can change hands, ids can't. */
+  const isOwner = (id: string) => String(opts.limits?.OWNER_IDS ?? "").split(",").map((x) => x.trim()).filter(Boolean).includes(id);
   const pngCache = new Map<string, Uint8Array>();
   const cachedPng = async (key: string, svg: () => string, width: number) => {
     const hit = pngCache.get(key);
@@ -358,7 +360,7 @@ export function makeApp(opts: AppOptions): Handler {
         const withFlash = (s: string) => (fl ? s.replace(/(<header[\s\S]*?<\/header>)/, `$1<div class="wrap"><div class="flash${fl.bad ? " bad" : ""}">${fl.text.replace(/[<>&]/g, "")}</div></div>`) : s);
 
         if (path === "/me" && method === "GET")
-          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
+          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, owner: isOwner(me!.id), feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
         // Connect Zoom or Google so Huddle can make meeting links (see meetings.ts).
         if ((m = path.match(/^\/me\/(connect|disconnect)\/([a-z]+)(\/callback)?$/))) {
           const [, verb, prov, back] = m;
@@ -703,6 +705,11 @@ export function makeApp(opts: AppOptions): Handler {
           flash(e.message.slice(0, 200), true);
           return redirect(`/e/${evId}`);
         }
+      }
+
+      if (path === "/admin" && method === "GET") {
+        const out = tx((db, me) => (me && isOwner(me.id) ? adminPage(db, me) : undefined));
+        if (out) return page(out);
       }
 
       return page(messagePage("Not found", "Nothing lives at this address."), 404);

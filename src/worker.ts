@@ -17,6 +17,8 @@ interface Env {
   FRIEND_CAP?: string;
   JOIN_COOLDOWN_HOURS?: string;
   CODE_USES?: string;
+  /** Account ids that can open /admin, comma-separated. */
+  OWNER_IDS?: string;
   // Optional wrangler secrets: Huddle-made Zoom meetings and Meet links (see README). Unset: off.
   ZOOM_CLIENT_ID?: string;
   ZOOM_CLIENT_SECRET?: string;
@@ -37,7 +39,7 @@ export class HuddleDO extends DurableObject<Env> {
   app: Handler;
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined, limits: { FRIEND_CAP: env.FRIEND_CAP, JOIN_COOLDOWN_HOURS: env.JOIN_COOLDOWN_HOURS, CODE_USES: env.CODE_USES }, meetings: meetingConfig(env as unknown as Record<string, unknown>), maps: { GOOGLE_MAPS_API_KEY: env.GOOGLE_MAPS_API_KEY, APPLE_MAPS_TEAM_ID: env.APPLE_MAPS_TEAM_ID, APPLE_MAPS_KEY_ID: env.APPLE_MAPS_KEY_ID, APPLE_MAPS_PRIVATE_KEY: env.APPLE_MAPS_PRIVATE_KEY, MAPS_GEOCODER: env.MAPS_GEOCODER } });
+    this.app = makeApp({ store: sqlStore(ctx.storage.sql), png, publicUrl: env.PUBLIC_URL || undefined, limits: { FRIEND_CAP: env.FRIEND_CAP, JOIN_COOLDOWN_HOURS: env.JOIN_COOLDOWN_HOURS, CODE_USES: env.CODE_USES, OWNER_IDS: env.OWNER_IDS }, meetings: meetingConfig(env as unknown as Record<string, unknown>), maps: { GOOGLE_MAPS_API_KEY: env.GOOGLE_MAPS_API_KEY, APPLE_MAPS_TEAM_ID: env.APPLE_MAPS_TEAM_ID, APPLE_MAPS_KEY_ID: env.APPLE_MAPS_KEY_ID, APPLE_MAPS_PRIVATE_KEY: env.APPLE_MAPS_PRIVATE_KEY, MAPS_GEOCODER: env.MAPS_GEOCODER } });
   }
   async fetch(req: Request) {
     return this.app(req, { ip: req.headers.get("cf-connecting-ip") ?? undefined });

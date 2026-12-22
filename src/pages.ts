@@ -805,7 +805,7 @@ function callAccounts(list: CallAccount[]) {
 ${list.map((a) => `<div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:center;margin-top:12px"><span style="flex:1;min-width:0"><b>${esc(a.label)}</b><br><span class="muted">${a.connected ? `Connected${a.email ? ` as ${esc(a.email)}` : ""}. Huddle makes ${esc(a.makes)}.` : `Huddle can make ${esc(a.makes)}.`}</span></span>${a.connected ? `<form method="post" action="/me/disconnect/${esc(a.provider)}" data-confirm="Disconnect ${esc(a.label)}? Links Huddle already made keep working." style="flex-shrink:0"><button class="btn sm alt">Disconnect</button></form>` : `<a class="btn sm" style="flex-shrink:0" href="/me/connect/${esc(a.provider)}">Connect ${esc(a.label)}</a>`}</div>`).join("")}</section>`;
 }
 
-export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[] }) {
+export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[]; owner?: boolean }) {
   const { db, me, url } = d;
   const friends = friendIds(db, me.id).map((f) => userById(db, f)).sort((a, b) => a.name.localeCompare(b.name));
   const card = (ev: EventRec) => {
@@ -831,6 +831,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 ${d.calls?.length ? callAccounts(d.calls) : ""}
 ${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
+${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}
 <section class="sec"><form method="post" action="/logout"><button class="btn sm alt">Sign out</button></form></section>
 </main>`,
   });
@@ -905,6 +906,33 @@ ${[0, 1, 2].map((i) => `<label>Prompt</label><select name="pq${i}">${PROMPTS.map
 <label>Most you'll spend on a plan ($)</label><input name="maxSpend" type="number" min="0" max="10000" value="${esc(me.rules.maxSpend ?? "")}" style="width:140px">
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="auto" value="1"${me.rules.autonomy === "auto" ? " checked" : ""}>Let my agent answer invites on its own when these rules make the answer clear</label>
 <p style="margin-top:24px"><button class="btn full">Save</button></p></form></main>`,
+  });
+}
+
+/** Every account and its details, for Huddle's owners only (OWNER_IDS). No keys, codes, messages or live location. */
+export function adminPage(db: DB, me: User) {
+  const when = (at?: string) => (at ? (ago(at) === "just now" ? "just now" : `${ago(at)} ago`) : "never");
+  const users = [...db.users].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  const rows = (u: User): Array<[string, string | undefined]> => [
+    ["Account ID", u.id],
+    ["Joined", fmt(u.createdAt, me.tz ?? "UTC")],
+    ["Last active", when(u.lastSeenAt)],
+    ["Agent", `${u.agent.name} on ${u.agent.platform}`],
+    ["Listening", u.listening ? `every ${u.listening.every} min, last check ${when(u.listening.lastAt)}` : "off"],
+    ["Friends", friendIds(db, u.id).map((f) => `@${userById(db, f).username}`).join(", ") || "none"],
+    ["Hosting", db.events.filter((e) => isHost(e, u.id)).map((e) => `${e.title} (${e.status})`).join(", ") || "nothing"],
+    ["Invited to", db.events.filter((e) => guestOf(e, u.id)).map((e) => `${e.title} (${guestOf(e, u.id)!.status})`).join(", ") || "nothing"],
+    ["Bio", u.bio], ["Pronouns", u.pronouns], ["Work", u.job], ["Area", u.homeArea], ["Time zone", u.tz], ["Birthday", birthdayLabel(u.birthday)],
+    ["Interests", u.interests.join(", ")], ["Favourite spots", u.spots.join(", ")], ["Food", u.food], ["Usually free", u.availability],
+    ["Prompts", u.prompts.map((p) => `${p.q}: ${p.a}`).join(" / ")], ["Notes", u.notes.join(", ")],
+    ["Links", Object.values(u.links).filter(Boolean).join(", ")],
+  ];
+  return layout({
+    title: "Accounts",
+    me,
+    head: `<meta name="robots" content="noindex">`,
+    body: `<main class="center" style="max-width:760px"><h1 style="font-size:40px">Accounts</h1><p class="muted" style="margin-top:10px">${users.length} in all, newest first. Only you can open this page.</p>
+${users.map((u) => `<details class="sec" style="overflow-wrap:anywhere"><summary style="cursor:pointer"><b>@${esc(u.username)}</b> ${esc(u.name)} <span class="muted">${esc(u.agent.name)}, active ${esc(when(u.lastSeenAt))}</span></summary><dl style="display:grid;grid-template-columns:minmax(90px,130px) 1fr;gap:6px 14px;margin:14px 0 0">${rows(u).filter(([, v]) => v).map(([k, v]) => `<dt class="muted">${k}</dt><dd style="margin:0">${esc(v!)}</dd>`).join("")}</dl><p style="margin-top:12px"><a class="btn sm alt" href="/@${esc(u.username)}">View profile</a></p></details>`).join("\n")}</main>`,
   });
 }
 
