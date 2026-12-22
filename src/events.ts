@@ -1026,6 +1026,8 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
       ? {
           youHost: true,
           waiting: names("pending"),
+          // Delivered to their agent or not, never whether the person read it.
+          notDeliveredYet: ev.invites.filter((i) => i.status === "pending" && i.userId && db.inbox.some((x) => x.userId === i.userId && x.key === `invite:${ev.id}` && !x.ackAt && !x.gotAt)).map((i) => guestName(db, i)),
           declined: names("no"),
           noAnswer: names("expired"),
           waitlist: names("waitlist"),

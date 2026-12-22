@@ -64,6 +64,7 @@ export function briefing(db: DB, me: User, url: PublicUrl) {
       return { eventId: e.id, say: `${today ? "Tonight" : "Tomorrow"}: ${e.title}, ${whenWhere(e)}, with ${who.join(", ") || "just you so far"}.` };
     });
 
+  for (const x of items) x.gotAt ??= iso();
   const gaps = profileGaps(me);
   me.lastBriefingAt = iso();
   const say = [...soon.map((s) => s.say), ...items.filter((x) => x.say && !x.heardAt).map((x) => x.say!)];

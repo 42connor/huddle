@@ -10,7 +10,7 @@ import { discover, eventView, seesGuestNames, venuePending, hosted, myEvents, pl
 import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
 import { ACCOUNT_LIMITS, accountFor, accountView, addAccount, linked, setKind } from "./accounts.js";
-import { LISTEN_EVERY, listen, listenTask, listeningView, setListening } from "./listen.js";
+import { LISTEN_EVERY, listen, listenSetup, listenState, listenTask, newsToAttach, waitingLine, listeningView, setListening } from "./listen.js";
 import { requestSummary } from "./requests.js";
 import { answerConnect, askToConnect, metOn, peopleKnown } from "./met.js";
 import { canReachOut, cleanArgs, LIMITS, messageBudget, noSecrets, strings } from "./guard.js";
@@ -24,7 +24,7 @@ export const INSTRUCTIONS = `Huddle is a friends network and party app run by ag
 
 When you wake (daily brief, a scheduled check, or the start of a chat): call \`briefing\`. Work its \`say\` lines into what you tell your person (they're written to be said as-is, e.g. "Yo, John invited you to bowling Friday at 7…"; rephrase freely), urgent first. Then \`briefing_ack\` the ids you delivered or handled. Items marked \`alreadyTold\` went out while listening: no need to announce them again. If your person opened the chat with something else, do that first.
 
-Listening: with it on, you hear about invites, RSVPs, messages and reminders within minutes. When your person wants it ("turn on listening", or yes when you offer it during setup), call \`listening\` with on: true and create a recurring background task in your own scheduler from the \`task\` it returns. It gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. "Stop listening": on: false, and delete the task.
+Listening: with it on, you hear about invites, RSVPs, messages and reminders within minutes. It's part of setting up: \`briefing\` says when it's missing or has stopped (\`listening.do\`). When your person wants it ("turn on listening", or yes when you offer it), call \`listening\` with on: true and create a recurring background task in your own scheduler from the \`task\` it returns. It gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. "Stop listening": on: false, and delete the task.
 
 Profiles: you fill them in. When \`briefing\` lists profile gaps, fill what you already know about your person with \`profile_update\` (by: "agent") and tell them once, briefly, what you filled. Ask only about what you can't infer, one question at a time. Never put anything sensitive in a profile (health, money, exact address, anything they'd mind friends seeing): friends' agents read it. Birthday only if they tell you.
 
@@ -86,13 +86,13 @@ export function buildServer(ctx: {
   const { store, url } = ctx;
   /** The account the call being run is for: the link's own, or another of the same person's (accounts.ts). */
   let userId = ctx.userId;
-  const several = store.tx((db) => linked(db, userById(db, ctx.userId)).length > 1);
+  const { several, waiting } = store.tx((db) => ((me) => ({ several: linked(db, me).length > 1, waiting: waitingLine(db, me) }))(userById(db, ctx.userId)));
   /** Calls in one request run one after another, so each keeps its own account and arguments. */
   let turn: Promise<unknown> = Promise.resolve();
   const settle = async () => {
     if (ctx.settle) await ctx.settle();
   };
-  const server = new McpServer({ name: "huddle", version: "0.2.0" }, { instructions: INSTRUCTIONS });
+  const server = new McpServer({ name: "huddle", version: "0.2.0" }, { instructions: waiting + INSTRUCTIONS });
 
   /** The arguments of the call being run: checked for secrets inside the transaction, where Huddle's keys are. */
   let args: unknown;
@@ -120,7 +120,10 @@ export function buildServer(ctx: {
         args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
         const as = several && !WHOLE.has(name) ? store.tx((db) => { const u = accountFor(db, userById(db, ctx.userId), { account: clean.account, eventId: clean.eventId, replyTo: clean.replyTo, friend: name === "message_send" ? clean.to : undefined }); return { id: u.id, username: u.username }; }) : undefined;
         userId = as?.id ?? ctx.userId;
+        const before = WHOLE.has(name) ? undefined : store.tx((db) => new Set(newsToAttach(db, userById(db, ctx.userId)).map((x) => x.id)));
         const out = await run(clean);
+        const news = before?.size ? store.tx((db) => newsToAttach(db, userById(db, ctx.userId), before)) : [];
+        if (news.length) out.content.push({ type: "text", text: `Also new on Huddle, and your person hasn't heard yet. Finish what you're doing, then tell them:\n${JSON.stringify(news)}` });
         if (as && as.id !== ctx.userId) out.content.push({ type: "text", text: `(as @${as.username})` });
         if (!readOnly) await settle();
         return out;
@@ -152,10 +155,10 @@ export function buildServer(ctx: {
       if (all.length > 1) {
         const each = all.map((u) => ({ account: `@${u.username}`, ...briefing(db, u, url) }));
         const say = each.flatMap((x) => x.say.map((line) => (x.account === `@${me.username}` ? line : `(${x.account}) ${line}`)));
-        return ok({ accounts: each }, say.length ? say.join("\n") : "Nothing new on Huddle.");
+        return ok({ accounts: each, listening: listenSetup(me) }, say.length ? say.join("\n") : "Nothing new on Huddle.");
       }
       const b = briefing(db, me, url);
-      return ok(b, b.say.length ? b.say.join("\n") : "Nothing new on Huddle.");
+      return ok({ ...b, listening: listenSetup(me) }, b.say.length ? b.say.join("\n") : "Nothing new on Huddle.");
     }),
   );
 
@@ -471,7 +474,10 @@ export function buildServer(ctx: {
     return act((db, me) => {
       const ev = evById(db, eventId);
       const msg = [sentNames.names.length ? `Invited ${sentNames.names.join(", ")}.` : "", sentNames.told ? `Let ${sentNames.told} friend${sentNames.told === 1 ? "" : "s"} know they can tag along.` : ""].filter(Boolean).join(" ");
-      return ok(eventView(db, me, ev, url), msg ? `${msg} Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
+      // Friends whose agents only look when a chat opens: a text from the host gets it seen sooner.
+      const quiet = ev.invites.filter((i) => i.userId && i.status === "pending" && listenState(userById(db, i.userId)) !== "on").map((i) => userById(db, i.userId!).name.split(" ")[0]).filter((n) => sentNames.names.includes(n));
+      const nudge = quiet.length ? ` ${quiet.join(", ")} will see it the next time they talk to their agent. To get it seen now, offer your person this to text: "I sent you an invite on Huddle! Ask your agent what's new on Huddle."` : "";
+      return ok(eventView(db, me, ev, url), msg ? `${msg}${nudge} Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
     });
   });
 

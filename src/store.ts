@@ -115,10 +115,14 @@ export interface User {
   /** Things the agent knows about the person that help plan ("hates loud bars"). Friends' agents see these. */
   notes: string[];
   /** Which fields the agent filled in and which the person did, so the person can see what was inferred. */
-  filledBy: Record<string, "agent" | "person">;
+  filledBy: Record<string, "agent" | "person" | "admin">;
   lastBriefingAt?: string;
   /** Their agent checks for news every few minutes in the background (listen.ts). Unset means off. */
   listening?: { since: string; every: number; lastAt?: string };
+  /** They turned listening off, so their agent stops offering it. */
+  listenNo?: boolean;
+  /** What their agent's app says about itself when it connects, and whether it ever tried to hold a live stream open. */
+  client?: { name: string; version: string; protocol: string; caps: string[]; asked?: string[]; streamAt?: string };
   /** "Let people I've met at events see that we met." Unset means on (the beta default). Off hides it both ways. */
   metVisible?: boolean;
   /** Friends your person calls their close friends, in their own words. Private: only they and their agent see it. */
@@ -415,6 +419,10 @@ export interface InboxItem {
   at: string;
   /** When a listening check picked it up. It stays in the briefing until ackAt. */
   heardAt?: string;
+  /** When their agent first got it by any route (a check, the briefing, a tool's reply). */
+  gotAt?: string;
+  /** An unanswered invite's second heads-up, near its answer-by time. */
+  lastCallAt?: string;
   ackAt?: string;
 }
 

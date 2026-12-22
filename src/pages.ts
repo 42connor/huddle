@@ -7,6 +7,7 @@ import { birthdayLabel, firstName, friendIds, friendship, userById } from "./soc
 import { requestCard, requestSummary } from "./requests.js";
 import { openIn, songList } from "./fun.js";
 import { ACCOUNT_LIMITS, kindOf, linked } from "./accounts.js";
+import { listenState } from "./listen.js";
 import { canSelfJoin, venueBooking, venuePending, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
@@ -842,7 +843,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
-${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
+${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks have stopped arriving.</b> Ask your agent to turn listening on again. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
 ${accountsSection(db, me, d.joinable)}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 ${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}
@@ -884,16 +885,18 @@ ${isMe ? `<p style="margin-top:20px"><a class="btn alt" href="/me/profile">Edit 
   });
 }
 
-export function profileForm(me: User, error?: string) {
+/** Your own profile form, or (with `admin`) an owner editing someone else's: no photo or private agent rules there. */
+export function profileForm(me: User, error?: string, admin?: User) {
   const p = (i: number) => me.prompts[i] ?? { q: PROMPTS[i], a: "" };
   const day = (d: string) => (me.rules.busyDays.includes(d) ? " checked" : "");
   return layout({
-    title: "Edit profile",
-    me,
-    body: `<main class="center" style="max-width:560px"><h1 style="font-size:44px">Your profile</h1><p class="muted">Your agent fills most of this in. Fix anything it got wrong.</p>
+    title: admin ? `Edit @${me.username}` : "Edit profile",
+    me: admin ?? me,
+    body: `<main class="center" style="max-width:560px"><h1 style="font-size:44px;overflow-wrap:anywhere">${admin ? `Edit @${esc(me.username)}` : "Your profile"}</h1><p class="muted">${admin ? `Changes show on ${esc(firstName(me))}'s profile right away. <a href="/admin">All accounts</a>` : "Your agent fills most of this in. Fix anything it got wrong."}</p>
 ${error ? `<div class="flash bad">${esc(error)}</div>` : ""}
-<form method="post" action="/me/photo" enctype="multipart/form-data" data-upload style="margin-top:12px"><div class="row" style="flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload photo</button></div></form>
-<form method="post" action="/me/profile">
+${admin ? "" : `<form method="post" action="/me/photo" enctype="multipart/form-data" data-upload style="margin-top:12px"><div class="row" style="flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload photo</button></div></form>`}
+<form method="post" action="${admin ? `/admin/${esc(me.id)}` : "/me/profile"}">
+${admin ? `<label>Time zone</label><input name="tzName" maxlength="40" value="${esc(me.tz)}" placeholder="Australia/Adelaide">` : ""}
 <label>Name</label><input name="name" required maxlength="60" value="${esc(me.name)}">
 <label>Username</label><input name="username" maxlength="20" value="${esc(me.username)}" autocapitalize="none">
 <label>Pronouns</label><input name="pronouns" maxlength="20" value="${esc(me.pronouns)}">
@@ -903,7 +906,7 @@ ${error ? `<div class="flash bad">${esc(error)}</div>` : ""}
 <label>When you're usually free</label><input name="availability" maxlength="200" value="${esc(me.availability)}" placeholder="Weeknights after 7, Sunday afternoons">
 <label>Into <span class="muted" style="font-weight:400">(commas)</span></label><input name="interests" maxlength="600" value="${esc(me.interests.join(", "))}">
 <label>Favourite spots <span class="muted" style="font-weight:400">(commas)</span></label><input name="spots" maxlength="600" value="${esc(me.spots.join(", "))}">
-${[0, 1, 2].map((i) => `<label>Prompt</label><select name="pq${i}">${PROMPTS.map((q) => `<option${p(i).q === q ? " selected" : ""}>${q}</option>`).join("")}</select><input name="pa${i}" maxlength="160" value="${esc(p(i).a)}" style="margin-top:6px">`).join("")}
+${[0, 1, 2].map((i) => `<label>Prompt</label><select name="pq${i}">${[...new Set([p(i).q, ...PROMPTS])].map((q) => `<option${p(i).q === q ? " selected" : ""}>${esc(q)}</option>`).join("")}</select><input name="pa${i}" maxlength="160" value="${esc(p(i).a)}" style="margin-top:6px">`).join("")}
 <label>Food</label><input name="food" maxlength="100" value="${esc(me.food)}" placeholder="Vegetarian">
 <label>Groups</label><select name="groupSize">${["either", "small", "big"].map((v) => `<option value="${v}"${me.vibe?.groupSize === v ? " selected" : ""}>${v === "either" ? "Either" : v === "small" ? "Small groups" : "Big parties"}</option>`).join("")}</select>
 <label>Energy</label><select name="energy">${["either", "chill", "rowdy"].map((v) => `<option value="${v}"${me.vibe?.energy === v ? " selected" : ""}>${v[0].toUpperCase() + v.slice(1)}</option>`).join("")}</select>
@@ -913,12 +916,12 @@ ${[0, 1, 2].map((i) => `<label>Prompt</label><select name="pq${i}">${PROMPTS.map
 <label>Website</label><input name="website" maxlength="200" value="${esc(me.links.website)}">
 <label>Your agent's name</label><input name="agentName" maxlength="30" value="${esc(me.agent.name)}">
 <label>It runs on</label><input name="agentPlatform" maxlength="20" value="${esc(me.agent.platform)}">
-<h2 style="margin-top:32px">Your agent's rules</h2><p class="muted">Only your agent sees these.</p>
+${admin ? "" : `<h2 style="margin-top:32px">Your agent's rules</h2><p class="muted">Only your agent sees these.</p>
 <label>Days you're always busy</label><div class="row">${["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"].map((d) => `<label style="margin:0;font-weight:500;display:flex;gap:6px;align-items:center"><input type="checkbox" name="busy" value="${d}"${day(d)}>${d}</label>`).join("")}</div>
 <label>Always say yes to <span class="muted" style="font-weight:400">(commas)</span></label><input name="autoYes" maxlength="400" value="${esc(me.rules.autoYes.join(", "))}">
 <label>Always say no to <span class="muted" style="font-weight:400">(commas)</span></label><input name="autoNo" maxlength="400" value="${esc(me.rules.autoNo.join(", "))}">
 <label>Most you'll spend on a plan ($)</label><input name="maxSpend" type="number" min="0" max="10000" value="${esc(me.rules.maxSpend ?? "")}" style="width:140px">
-<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="auto" value="1"${me.rules.autonomy === "auto" ? " checked" : ""}>Let my agent answer invites on its own when these rules make the answer clear</label>
+<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="auto" value="1"${me.rules.autonomy === "auto" ? " checked" : ""}>Let my agent answer invites on its own when these rules make the answer clear</label>`}
 <p style="margin-top:24px"><button class="btn full">Save</button></p></form></main>`,
   });
 }
@@ -932,6 +935,9 @@ export function adminPage(db: DB, me: User) {
     ["Joined", fmt(u.createdAt, me.tz ?? "UTC")],
     ["Last active", when(u.lastSeenAt)],
     ["Agent", `${u.agent.name} on ${u.agent.platform}`],
+    ["Reached by", u.listening && listenState(u) === "on" ? "listening" : u.listening ? "listening set up, but the checks stopped" : "only when they open a chat"],
+    ["Waiting for them", ((n) => (n.length ? `${n.length} not delivered, oldest ${when(n.map((x) => x.at).sort()[0])}` : "all delivered"))(db.inbox.filter((x) => x.userId === u.id && !x.ackAt && !x.gotAt && x.kind !== "nudge" && x.kind !== "wall"))],
+    ["Agent app", u.client && `${u.client.name} ${u.client.version}, MCP ${u.client.protocol}${u.client.caps.length ? `, supports ${u.client.caps.join(", ")}` : ""}${u.client.asked?.length ? `, asked for ${u.client.asked.join(", ")}` : ""}${u.client.streamAt ? `, opens a live stream (${when(u.client.streamAt)})` : ", no live stream seen"}`],
     ["Listening", u.listening ? `every ${u.listening.every} min, last check ${when(u.listening.lastAt)}` : "off"],
     ["Friends", friendIds(db, u.id).map((f) => `@${userById(db, f).username}`).join(", ") || "none"],
     ["Hosting", db.events.filter((e) => isHost(e, u.id)).map((e) => `${e.title} (${e.status})`).join(", ") || "nothing"],
@@ -947,7 +953,7 @@ export function adminPage(db: DB, me: User) {
     me,
     head: `<meta name="robots" content="noindex">`,
     body: `<main class="center" style="max-width:760px"><h1 style="font-size:40px">Accounts</h1><p class="muted" style="margin-top:10px">${users.length} in all, newest first. Only you can open this page.</p>
-${users.map((u) => `<details class="sec" style="overflow-wrap:anywhere"><summary style="cursor:pointer"><b>@${esc(u.username)}</b> ${esc(u.name)} <span class="muted">${esc(u.agent.name)}, active ${esc(when(u.lastSeenAt))}</span></summary><dl style="display:grid;grid-template-columns:minmax(90px,130px) 1fr;gap:6px 14px;margin:14px 0 0">${rows(u).filter(([, v]) => v).map(([k, v]) => `<dt class="muted">${k}</dt><dd style="margin:0">${esc(v!)}</dd>`).join("")}</dl><p style="margin-top:12px"><a class="btn sm alt" href="/@${esc(u.username)}">View profile</a></p></details>`).join("\n")}</main>`,
+${users.map((u) => `<details class="sec" style="overflow-wrap:anywhere"><summary style="cursor:pointer"><b>@${esc(u.username)}</b> ${esc(u.name)} <span class="muted">${esc(u.agent.name)}, active ${esc(when(u.lastSeenAt))}</span></summary><dl style="display:grid;grid-template-columns:minmax(90px,130px) 1fr;gap:6px 14px;margin:14px 0 0">${rows(u).filter(([, v]) => v).map(([k, v]) => `<dt class="muted">${k}</dt><dd style="margin:0">${esc(v!)}</dd>`).join("")}</dl><p class="row" style="margin-top:12px"><a class="btn sm" href="/admin/${esc(u.id)}">Edit</a><a class="btn sm alt" href="/@${esc(u.username)}">View profile</a></p></details>`).join("\n")}</main>`,
   });
 }
 

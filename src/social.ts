@@ -333,7 +333,7 @@ export function queue(db: DB, m: Omit<InboxItem, "id" | "at">) {
   if (existing) {
     // A newer version of the same thing (an RSVP tally, an updated plan) replaces the unread one.
     // If what it says changed, a listening agent hears it again.
-    if (!existing.ackAt) Object.assign(existing, m, { at: iso(), heardAt: existing.text === m.text && existing.title === m.title ? existing.heardAt : undefined });
+    if (!existing.ackAt) Object.assign(existing, m, { at: iso(), ...(existing.text === m.text && existing.title === m.title ? {} : { heardAt: undefined, gotAt: undefined }) });
     return existing;
   }
   const item: InboxItem = { id: id("in"), at: iso(), ...m };

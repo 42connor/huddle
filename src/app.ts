@@ -197,6 +197,7 @@ export function makeApp(opts: AppOptions): Handler {
         const key = path === "/mcp" ? req.headers.get("authorization")?.replace(/^Bearer\s+/i, "") : m![1];
         const me = key ? store.tx((db) => userByToken(db, key)?.id) : undefined;
         if (!me) return json({ error: "Unknown or missing Huddle key." }, 401);
+        await noteClient(store, me, req);
         if (method !== "POST") return json({ error: "POST only (stateless server)." }, 405);
         const server = buildServer({ store, userId: me, url, png, settle: meet && (() => meet.reconcile(url)), makesFor: meet?.makesFor });
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
@@ -463,22 +464,7 @@ export function makeApp(opts: AppOptions): Handler {
           const f = await form();
           try {
             tx((db, me) => {
-              const prompts = [0, 1, 2].map((i) => ({ q: f[`pq${i}`] ?? "", a: f[`pa${i}`] ?? "" }));
-              applyProfile(db, me!, {
-                by: "person",
-                ...Object.fromEntries(["name", "username", "pronouns", "bio", "job", "homeArea", "availability", "food", "agentName", "agentPlatform", "birthday"].map((k) => [k, f[k] ?? ""])),
-                username: f.username || undefined,
-                name: f.name || undefined,
-                agentName: f.agentName || undefined,
-                agentPlatform: f.agentPlatform || undefined,
-                interests: (f.interests ?? "").split(","),
-                spots: (f.spots ?? "").split(","),
-                prompts,
-                vibe: { groupSize: f.groupSize, energy: f.energy },
-                links: { instagram: f.instagram, spotify: /^https:\/\//.test(f.spotify ?? "") ? f.spotify : "", website: /^https?:\/\//.test(f.website ?? "") ? f.website : "" },
-                rules: { busyDays: f._all.getAll("busy"), autoYes: (f.autoYes ?? "").split(","), autoNo: (f.autoNo ?? "").split(","), maxSpend: f.maxSpend ? Number(f.maxSpend) : undefined, autonomy: f.auto ? "auto" : "ask" },
-              });
-              if (!f.maxSpend) me!.rules.maxSpend = undefined;
+              saveProfileForm(db, me!, f);
             });
           } catch (e) {
             if (!(e instanceof UserError)) throw e;
@@ -768,6 +754,30 @@ export function makeApp(opts: AppOptions): Handler {
         const out = tx((db, me) => (me && linked(db, me).some((x) => isOwner(x.id)) ? adminPage(db, me) : undefined));
         if (out) return page(out);
       }
+      if ((m = path.match(/^\/admin\/(u_[\w-]+)$/))) {
+        const id = m[1];
+        /** The person being edited, only for an owner. */
+        const target = (db: DB, me: User | undefined) => (me && linked(db, me).some((x) => isOwner(x.id)) ? db.users.find((x) => x.id === id) : undefined);
+        if (method === "POST" && tx((db, me) => !!target(db, me))) {
+          const f = await form();
+          try {
+            const name = tx((db, me) => {
+              const u = target(db, me)!;
+              saveProfileForm(db, u, f, true);
+              return u.username;
+            });
+            return flash(`Saved @${name}.`), redirect(`/admin/${id}`);
+          } catch (e) {
+            if (!(e instanceof UserError)) throw e;
+            return page(tx((db, me) => profileForm(target(db, me)!, e.message, me)), 400);
+          }
+        }
+        const out = method === "GET" && tx((db, me) => ((u) => u && profileForm(u, undefined, me))(target(db, me)));
+        if (out) {
+          const fl = takeFlash();
+          return page(fl ? out.replace(/(<\/header>)/, `$1<div class="wrap"><div class="flash">${fl.text.replace(/[<>&]/g, "")}</div></div>`) : out);
+        }
+      }
 
       return page(messagePage("Not found", "Nothing lives at this address."), 404);
     } catch (e: any) {
@@ -794,6 +804,32 @@ const fail401 = (): never => {
   throw new UserError("Sign in as a host first.");
 };
 
+const COMMON = /^(initialize|ping|tools\/(list|call)|notifications\/(initialized|cancelled|progress))$/;
+/** Keep what an agent's app says it can do, so we know which ones Huddle could push to. Never any arguments. */
+async function noteClient(store: Store, userId: string, req: Request) {
+  try {
+    if (req.method === "GET") return void store.tx((db) => ((u) => u?.client && (u.client.streamAt = new Date().toISOString()))(db.users.find((x) => x.id === userId)));
+    if (req.method !== "POST" || Number(req.headers.get("content-length") ?? 0) > FORM_MAX) return;
+    const body = await req.clone().json();
+    const s = (v: unknown, n = 40) => String(v ?? "").replace(/[^\w ./:+()-]/g, "").slice(0, n);
+    for (const msg of [body].flat().slice(0, 10) as any[]) {
+      const odd = typeof msg?.method === "string" && !COMMON.test(msg.method) ? s(msg.method) : undefined;
+      if (msg?.method !== "initialize" && !odd) continue;
+      store.tx((db) => {
+        const u = db.users.find((x) => x.id === userId);
+        if (!u) return;
+        if (msg.method === "initialize") u.client = { name: s(msg.params?.clientInfo?.name) || "unknown", version: s(msg.params?.clientInfo?.version, 20), protocol: s(msg.params?.protocolVersion, 20), caps: Object.keys(msg.params?.capabilities ?? {}).slice(0, 12).map((k) => s(k)), asked: u.client?.asked, streamAt: u.client?.streamAt };
+        else if (odd) {
+          u.client ??= { name: "unknown", version: "", protocol: s(req.headers.get("mcp-protocol-version"), 20), caps: [] };
+          if (!u.client.asked?.includes(odd) && (u.client.asked?.length ?? 0) < 10) u.client.asked = [...(u.client.asked ?? []), odd];
+        }
+      });
+    }
+  } catch {
+    /* only a note: the MCP transport answers bad requests */
+  }
+}
+
 /** Who is looking at an event page: the signed-in member, or someone holding a guest or personal invite link for it. */
 function whoFor(db: DB, ev: EventRec, me: User | undefined, jar: Record<string, string>): Who {
   if (me) return { user: me, guest: guestOf(ev, me.id) };
@@ -804,6 +840,27 @@ function whoFor(db: DB, ev: EventRec, me: User | undefined, jar: Record<string, 
     if (owner) return { user: owner, guest: g };
   }
   return { guest: g };
+}
+
+/** The profile form's fields. An owner's edit leaves the person's private agent rules alone and is marked as theirs. */
+function saveProfileForm(db: DB, me: User, f: Record<string, string> & { _all: URLSearchParams }, admin = false) {
+  const prompts = [0, 1, 2].map((i) => ({ q: f[`pq${i}`] ?? "", a: f[`pa${i}`] ?? "" })).concat(me.prompts.slice(3)); // the form shows three
+  applyProfile(db, me, {
+    by: admin ? "admin" : "person",
+    tz: admin && f.tzName?.trim() ? f.tzName.trim() : undefined,
+    ...Object.fromEntries(["name", "username", "pronouns", "bio", "job", "homeArea", "availability", "food", "agentName", "agentPlatform", "birthday"].map((k) => [k, f[k] ?? ""])),
+    username: f.username || undefined,
+    name: f.name || undefined,
+    agentName: f.agentName || undefined,
+    agentPlatform: f.agentPlatform || undefined,
+    interests: (f.interests ?? "").split(","),
+    spots: (f.spots ?? "").split(","),
+    prompts,
+    vibe: { groupSize: f.groupSize, energy: f.energy },
+    links: { instagram: f.instagram, spotify: /^https:\/\//.test(f.spotify ?? "") ? f.spotify : "", website: /^https?:\/\//.test(f.website ?? "") ? f.website : "" },
+    rules: admin ? undefined : { busyDays: f._all.getAll("busy"), autoYes: (f.autoYes ?? "").split(","), autoNo: (f.autoNo ?? "").split(","), maxSpend: f.maxSpend ? Number(f.maxSpend) : undefined, autonomy: f.auto ? "auto" : "ask" },
+  });
+  if (!admin && !f.maxSpend) me.rules.maxSpend = undefined;
 }
 
 const num = (s?: string) => (s && s.trim() !== "" && !isNaN(Number(s)) ? Number(s) : undefined);
