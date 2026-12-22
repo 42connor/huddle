@@ -6,7 +6,8 @@ import { fail, id, type Actor, type DB, type EventRec, type Invite, type Poll, t
 import { heldBack, isNewFace, requestCard } from "./requests.js";
 import { DAYS, dayIdx, firstName, iso, norm, queue, userById } from "./social.js";
 import { postBudget } from "./guard.js";
-import { actorOf, capOf, fmt, guestName, guestOf, heads, hostIds, isHost, notifyGuests, promote, settle, type PublicUrl } from "./events.js";
+import { money, owes, paidSale, refundSale } from "./premium.js";
+import { actorOf, capOf, fmt, guestName, guestOf, holdFor, taken, hostIds, isHost, notifyGuests, promote, settle, type PublicUrl } from "./events.js";
 
 export const REACTIONS = ["❤️", "🔥", "😂", "🙌", "👀", "🎉"];
 
@@ -247,7 +248,7 @@ export function chipInLinks(ev: EventRec) {
 
 // ---------- the guest list, for hosts ----------
 
-export type GuestAction = "approve" | "decline" | "remove" | "checkin" | "uncheckin" | "going" | "waitlist";
+export type GuestAction = "approve" | "decline" | "remove" | "checkin" | "uncheckin" | "going" | "waitlist" | "refund";
 
 export function guestAction(db: DB, ev: EventRec, me: User, guestId: string, action: GuestAction, url: PublicUrl) {
   if (!isHost(ev, me.id)) fail("Only a host can do that.");
@@ -261,14 +262,27 @@ export function guestAction(db: DB, ev: EventRec, me: User, guestId: string, act
       const held = want === "yes" ? heldBack(db, ev, g) : undefined;
       if (held) fail(`${held} Let in a new face, put ${name} on the waitlist, or change newFaces with event_update.`);
       g.newFace = isNewFace(db, ev, g) || undefined;
-      g.status = want === "yes" && heads(ev) + 1 + g.plusOnes > capOf(ev) ? (ev.waitlist ? "waitlist" : fail("It's full. Raise the capacity first.")) : want;
+      g.status = want === "yes" && taken(ev) + 1 + g.plusOnes > capOf(ev) ? (ev.waitlist ? "waitlist" : fail("It's full. Raise the capacity first.")) : want;
+      if (g.status === "yes" && owes(ev, g)) {
+        g.status = "unpaid";
+        g.holdUntil = holdFor(ev);
+        tell(`${firstName(me)} approved you for ${ev.title}! It's ${money(ev.tickets!.price, ev.tickets!.currency)}, and your spot is yours once the ticket's paid: ${url(`/i/${g.token}`)}`, `Approved: ${ev.title}`);
+        break;
+      }
       tell(g.status === "waitlist" ? `${firstName(me)} approved you for ${ev.title}, but it's full, so you're on the waitlist.` : `You're in for ${ev.title}! ${firstName(me)} approved you.`, `Approved: ${ev.title}`);
       break;
     }
     case "decline":
+      if (paidSale(ev, g)) refundSale(paidSale(ev, g)!);
       g.status = "declined";
       break;
+    case "refund":
+      refundSale(paidSale(ev, g) ?? fail(`${name} has no paid ticket to refund.`));
+      g.status = "no";
+      tell(`${firstName(me)} refunded your ticket for ${ev.title}. The money goes back to the card you used, usually within 5 to 10 days.`, `Refunded: ${ev.title}`);
+      break;
     case "remove":
+      if (paidSale(ev, g)) refundSale(paidSale(ev, g)!);
       ev.invites = ev.invites.filter((i) => i !== g);
       ev.posts = ev.posts.filter((p) => !(p.kind === "rsvp" && p.by === actorOf(g)));
       if (g.userId) ev.shortlist = ev.shortlist.filter((x) => x !== g.userId);
@@ -282,13 +296,15 @@ export function guestAction(db: DB, ev: EventRec, me: User, guestId: string, act
       break;
     case "going":
       g.status = "yes"; // a host can squeeze someone in over capacity
+      if (owes(ev, g)) g.comp = true;
+      g.holdUntil = undefined;
       tell(`${firstName(me)} put you on the list for ${ev.title}. You're going!`, `You're going: ${ev.title}`);
       break;
     case "waitlist":
       g.status = "waitlist";
       break;
   }
-  if (action === "decline") promote(db, ev, url);
+  if (action === "decline" || action === "refund") promote(db, ev, url);
   ev.updatedAt = iso();
   return { name, status: g.status, checkedIn: !!g.checkedInAt };
 }
@@ -307,7 +323,8 @@ export function guestList(db: DB, ev: EventRec) {
     answers: g.userId ? Object.fromEntries(Object.entries(g.answers).map(([k, v]) => [q.get(k) ?? k, v])) : undefined,
     note: g.userId ? g.note : undefined,
     contact: g.contact,
-    paid: !!g.paidAt,
+    paid: !!g.paidAt || !!paidSale(ev, g),
+    ticket: ev.tickets ? ((s) => (s ? `paid ${money(s.amount, s.currency)}` : g.comp ? "free, from the host" : g.status === "unpaid" ? "not paid yet" : undefined))(paidSale(ev, g)) : undefined,
     checkedIn: !!g.checkedInAt,
     newFace: g.newFace || undefined,
     ...(g.status === "requested" ? { card: requestCard(db, ev, g) } : {}),

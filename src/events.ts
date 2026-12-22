@@ -8,6 +8,7 @@ import { randomBytes } from "node:crypto";
 import { fail, id, secret, THEMES, type Booking, type ChipIn, type DB, type EventRec, type Invite, type Pin, type Post, type RSVP, type Theme, type User } from "./store.js";
 import { areFriends, DAYS, friendsNamed, isGroupWord, dayIdx, DEFAULT_TZ, findFriend, firstName, friendship, friendIds, iso, norm, queue, suggest, tzOf, userById } from "./social.js";
 import { LIMITS, safeUrl } from "./guard.js";
+import { checkInvites, askedCount, inviteRoom, isIn, isPremium, money, owes, paidSale, refundAll, setLook, setTickets, ticketsView } from "./premium.js";
 import { cardSay, isNewFace, requestCard, requestSummary } from "./requests.js";
 import { gettingThere, keepPin, leaveBy } from "./maps.js";
 import { songsView, sweepLucky } from "./fun.js";
@@ -100,10 +101,14 @@ export const capOf = (ev: EventRec) => ev.capacity ?? (openCap(ev) ? 500 : ev.ta
 /** Spots taken by yeses, counting +1s. */
 export const heads = (ev: EventRec, except?: Invite) => ev.invites.filter((i) => i.status === "yes" && i !== except).reduce((n, i) => n + 1 + i.plusOnes, 0);
 
+/** heads, plus spots kept for people who are paying for their ticket. What's left is what someone new can take. */
+export const taken = (ev: EventRec, except?: Invite) =>
+  heads(ev, except) + ev.invites.filter((i) => i.status === "unpaid" && i !== except && i.holdUntil && +new Date(i.holdUntil) > Date.now()).reduce((n, i) => n + 1 + i.plusOnes, 0);
+
 export function counts(ev: EventRec) {
-  const c = { yes: 0, maybe: 0, no: 0, pending: 0, expired: 0, requested: 0, waitlist: 0, declined: 0 } as Record<RSVP, number>;
+  const c = { yes: 0, maybe: 0, no: 0, pending: 0, expired: 0, requested: 0, waitlist: 0, declined: 0, unpaid: 0 } as Record<RSVP, number>;
   for (const i of ev.invites) c[i.status]++;
-  return { ...c, heads: heads(ev), cap: capOf(ev), left: Math.max(capOf(ev) - heads(ev), 0) };
+  return { ...c, heads: heads(ev), cap: capOf(ev), left: Math.max(capOf(ev) - taken(ev), 0) };
 }
 
 /** Can this member open the page and RSVP without an invite? */
@@ -143,6 +148,10 @@ export interface Settings {
   guestList?: EventRec["guestList"];
   questions?: string[];
   chipIn?: ChipIn | null;
+  /** Premium: what a ticket costs, in whole units of the host's currency. null or 0: free. */
+  ticketPrice?: number | null;
+  /** Premium: the host's own colour (#rrggbb) and words on the invitation. */
+  invitation?: { color?: string; words?: string } | null;
   playlist?: string;
   link?: string;
   dressCode?: string;
@@ -295,6 +304,8 @@ function applySettings(db: DB, me: User, ev: EventRec, p: Settings) {
   if (p.chipIn !== undefined)
     ev.chipIn = p.chipIn === null ? undefined : { amount: p.chipIn.amount || undefined, note: p.chipIn.note?.trim().slice(0, 140) || undefined, venmo: handle(p.chipIn.venmo), cashapp: handle(p.chipIn.cashapp), paypal: handle(p.chipIn.paypal) };
   if (ev.chipIn && !ev.chipIn.venmo && !ev.chipIn.cashapp && !ev.chipIn.paypal && !ev.chipIn.amount) ev.chipIn = undefined;
+  if (p.ticketPrice !== undefined) setTickets(db, ev, p.ticketPrice);
+  if (p.invitation !== undefined) setLook(db, ev, p.invitation);
   if (p.playlist !== undefined) ev.links.playlist = p.playlist ? safeUrl(p.playlist, ["music"], "playlist") : undefined;
   if (p.link !== undefined) ev.links.other = p.link ? safeUrl(p.link, [...ANY_LINK]) : undefined;
   if (p.online !== undefined) ev.call = makeCall(me, p.online, ev.call);
@@ -393,6 +404,7 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     guestList: src?.guestList ?? "all",
     questions: structuredClone(src?.questions ?? []),
     chipIn: structuredClone(src?.chipIn),
+    look: structuredClone(src?.look),
     links: structuredClone(src?.links ?? {}),
     dressCode: src?.dressCode,
     rsvpBy: rsvpBy.toISOString(),
@@ -410,6 +422,8 @@ export function planEvent(db: DB, me: User, p: PlanInput) {
     updatedAt: iso(),
   };
   if (src?.call?.source === "huddle") ev.call = makeCall(me, { platform: src.call.platform, how: src.call.how });
+  // Run it back: still ticketed if the host can still sell tickets.
+  if (p.ticketPrice === undefined && src?.tickets && isPremium(db, me) && me.payouts?.ready) p = { ...p, ticketPrice: src.tickets.price / 100 };
   applySettings(db, me, ev, { ...p, title: undefined, guests: p.send ? undefined : p.guests, capacity: p.capacity ?? (p.send ? p.guests : undefined) });
   // Privacy defaults follow how open the plan is, unless the host (or the plan copied) said otherwise.
   const said = { guests: !!(p.privacy?.guests || p.guestList), place: !!(p.privacy?.place || p.placeShown || p.hideAddress !== undefined), link: !!(p.privacy?.link || p.linkShown) };
@@ -475,9 +489,10 @@ export function advise(db: DB, ev: EventRec, u: User) {
   let answer: "yes" | "no" | "ask" = "ask";
   let why = "Nothing in their rules covers this, so ask them.";
   let you = "";
+  const each = ev.tickets ? ev.tickets.price / 100 : ev.budgetPerPerson;
   if (!ev.dateTbd && r.busyDays.map(norm).includes(norm(day))) (answer = "no"), (why = `${day} is marked as always busy.`), (you = `You keep ${new Date(ev.startsAt).toLocaleDateString("en-US", { weekday: "long", timeZone: ev.tz })}s busy.`);
   else if (tags.some((t) => r.autoNo.map(norm).includes(t))) (answer = "no"), (why = `They said no to ${ev.tags.find((t) => r.autoNo.map(norm).includes(norm(t)))} plans.`), (you = `You said you're not into ${ev.tags.find((t) => r.autoNo.map(norm).includes(norm(t)))}.`);
-  else if (ev.budgetPerPerson !== undefined && r.maxSpend !== undefined && ev.budgetPerPerson > r.maxSpend) (answer = "ask"), (why = `It's about $${ev.budgetPerPerson} each, over their $${r.maxSpend} limit.`), (you = `Heads up, that's over your $${r.maxSpend} limit.`);
+  else if (each !== undefined && r.maxSpend !== undefined && each > r.maxSpend) (answer = "ask"), (why = `It's about $${each} each, over their $${r.maxSpend} limit.`), (you = `Heads up, that's over your $${r.maxSpend} limit.`);
   else {
     const yes = r.autoYes.map(norm);
     const hit = tags.find((t) => yes.includes(t)) ?? (yes.includes(norm(host.name)) || yes.includes(norm(firstName(host))) ? host.name : undefined);
@@ -548,7 +563,7 @@ function inviteOne(db: DB, ev: EventRec, uid: string, wave: number, source: "wav
     kind: "invite",
     urgent: !ev.dateTbd && +new Date(ev.rsvpBy) - Date.now() < 6 * HOUR,
     title: `${host.name} invited you: ${ev.title}`,
-    text: `${ev.title}, ${whenWhere(ev, u)}.${isSettled(ev) && agendaOf(ev) ? ` The plan: ${agendaOf(ev)}` : ""}${ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : ""}${ev.dateTbd ? "" : ` Answer by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
+    text: `${ev.title}, ${whenWhere(ev, u)}.${isSettled(ev) && agendaOf(ev) ? ` The plan: ${agendaOf(ev)}` : ""}${ev.look?.words ? ` "${ev.look.words}"` : ""}${costLine(ev)}${ev.dateTbd ? "" : ` Answer by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
     eventId: ev.id,
     fromId: host.id,
     say: inviteSay(db, ev, u),
@@ -556,6 +571,8 @@ function inviteOne(db: DB, ev: EventRec, uid: string, wave: number, source: "wav
   });
   return inv;
 }
+
+const costLine = (ev: EventRec) => (ev.tickets ? ` Tickets are ${money(ev.tickets.price, ev.tickets.currency)}.` : ev.budgetPerPerson ? ` About $${ev.budgetPerPerson} each.` : "");
 
 /** "Yo, John invited you to bowling at Mission Bowl Fri 7 PM. Sam's in, 2 spots left..." Built fresh each briefing so who's going is current. */
 export function inviteSay(db: DB, ev: EventRec, u: User) {
@@ -571,11 +588,12 @@ export function inviteSay(db: DB, ev: EventRec, u: User) {
   const names = [...going.map(firstName), ...(others ? [`${others} other${others === 1 ? "" : "s"}`] : [])];
   return [
     `Yo, ${firstName(host)} invited you to ${ev.title}, ${whenWhere(ev, u)}.`,
+    ev.look?.words ? `Their words: "${ev.look.words}"` : "",
     isSettled(ev) && agendaOf(ev) ? `The plan: ${agendaOf(ev)}${/[.!?]$/.test(agendaOf(ev)!) ? "" : "."}` : "",
     poll ? `They're picking a date: ${poll.options.map((o) => o.label.replace(/,? \d+:\d+.*$/, "")).join(", ")}.` : "",
     where ? `Where's up for grabs${where.options.length ? `: ${where.options.slice(0, 3).map((o) => o.label).join(", ")} pitched so far` : ""}. What are you feeling?` : "",
     names.length ? `${names.join(", ")} ${names.length === 1 && !others ? "is" : "are"} in${c.left <= 5 ? `, ${c.left} spot${c.left === 1 ? "" : "s"} left` : ""}.` : `You're one of the first asked.`,
-    ev.budgetPerPerson ? `About $${ev.budgetPerPerson} each.` : "",
+    costLine(ev).trim(),
     overlap ? `${firstName(overlap.p)} is into ${overlap.both[0]} too.` : "",
     ev.questions.length ? `${firstName(host)} asks: ${ev.questions.map((q) => q.q).join(" / ")}${/[?.!]$/.test(ev.questions.at(-1)!.q) ? "" : "."}` : "",
     a.answer === "yes" ? `${a.you} Want me to say yes?` : a.answer === "no" ? `${a.you} Want me to pass?` : `${a.you ? a.you + " " : ""}In or out?${ev.dateTbd ? "" : ` ${firstName(host)} wants to know by ${timeFor(ev, ev.rsvpBy, u)}.`}`,
@@ -585,17 +603,17 @@ export function inviteSay(db: DB, ev: EventRec, u: User) {
 const waveTimeout = (ev: EventRec, inv: Invite) => Math.min(Math.max((+new Date(ev.rsvpBy) - +new Date(inv.invitedAt)) / 2, 2 * HOUR), 24 * HOUR);
 
 /** Ask more people until yes + maybe + pending covers the headcount, or the list runs out. */
-function refill(db: DB, ev: EventRec, url: PublicUrl) {
+function refill(db: DB, ev: EventRec, url: PublicUrl, max = inviteRoom(db, ev)) {
   if (ev.status !== "inviting") return [];
   // Tag-along: the named friends get invites; nobody else gets chased, and nobody needs replacing.
   if (ev.tagAlong) {
     const asked = new Set(ev.invites.map((i) => i.userId));
-    return ev.shortlist.filter((x) => !asked.has(x) && areFriends(db, ev.hostId, x)).map((uid) => inviteOne(db, ev, uid, 1, "host", url));
+    return ev.shortlist.filter((x) => !asked.has(x) && areFriends(db, ev.hostId, x)).slice(0, max).map((uid) => inviteOne(db, ev, uid, 1, "host", url));
   }
   const c = counts(ev);
-  const open = Math.min(ev.target, capOf(ev)) - (c.heads + c.maybe + c.pending);
+  const open = Math.min(ev.target, capOf(ev)) - (c.heads + c.maybe + c.pending + c.unpaid);
   const asked = new Set(ev.invites.map((i) => i.userId));
-  const next = ev.shortlist.filter((x) => !asked.has(x) && areFriends(db, ev.hostId, x)).slice(0, Math.max(open, 0));
+  const next = ev.shortlist.filter((x) => !asked.has(x) && areFriends(db, ev.hostId, x)).slice(0, Math.min(Math.max(open, 0), max));
   const wave = Math.max(0, ...ev.invites.map((i) => i.wave)) + 1;
   const sent = next.map((uid) => inviteOne(db, ev, uid, wave, "wave", url));
   if (open > 0 && !next.length && c.pending === 0 && ev.invites.some((i) => i.source !== "link"))
@@ -605,8 +623,8 @@ function refill(db: DB, ev: EventRec, url: PublicUrl) {
       kind: "event",
       urgent: false,
       title: `${ev.title}: everyone on the list has answered`,
-      text: `${c.heads} of ${ev.target} going. Want me to ask more friends, share the page link, or go with this group?`,
-      say: `Everyone you asked for ${ev.title} has answered: ${c.heads} of ${ev.target} are in. Want me to ask a few more people, share the page link, or roll with this crew?`,
+      text: `${c.heads} of ${ev.target} going. Want me to ${max ? "ask more friends, " : ""}share the page link, or go with this group?`,
+      say: `Everyone you asked for ${ev.title} has answered: ${c.heads} of ${ev.target} are in. Want me to ${max ? "ask a few more people, " : ""}share the page link, or roll with this crew?`,
       eventId: ev.id,
       data: { page: url(`/e/${ev.id}`) },
     });
@@ -658,6 +676,7 @@ export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, a
   if (venuePending(ev)) fail(`${venueBooking(ev)?.what ?? "Book the venue"} first. Invites go out once it's booked: mark it with event_update bookings (status "booked", and the ref).`);
   broadcastRoom(db, me, ev);
   if (ev.status === "draft" || ev.status === "locked") ev.status = "inviting";
+  const before = askedCount(ev);
   const direct: Invite[] = [];
   for (const fid of friendsNamed(db, me, add)) {
     const f = userById(db, fid);
@@ -666,7 +685,8 @@ export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, a
     if (!guestOf(ev, f.id)) direct.push(inviteOne(db, ev, f.id, 1, "host", url));
   }
   if (!ev.shortlist.length && !add.length && !ev.alsoSend && !(ev.tagAlong && friendIds(db, me.id).length)) fail("There's no one to invite yet. Connect with friends first (share your QR), or share the page link.");
-  const sent = [...direct, ...refill(db, ev, url)];
+  const sent = [...direct, ...refill(db, ev, url, Infinity)];
+  checkInvites(db, ev, before); // over the free limit: nothing goes out at all
   const told = broadcast(db, ev, url);
   ev.updatedAt = iso();
   settle(db, ev, false); // the invites themselves say it's on
@@ -675,7 +695,7 @@ export function sendInvites(db: DB, me: User, eventId: string, url: PublicUrl, a
 
 // ---------- RSVPs ----------
 
-function activity(db: DB, ev: EventRec, g: Invite) {
+export function activity(db: DB, ev: EventRec, g: Invite) {
   const who = guestName(db, g);
   const text =
     g.status === "yes" ? `${who} is going${g.plusOnes ? ` +${g.plusOnes}` : ""}` : g.status === "maybe" ? `${who} is a maybe` : g.status === "waitlist" ? `${who} joined the waitlist` : g.status === "no" ? `${who} can't make it` : "";
@@ -684,12 +704,17 @@ function activity(db: DB, ev: EventRec, g: Invite) {
   if (text) ev.posts.push({ id: id("po"), by, name: who, kind: "rsvp", text, at: iso(), replies: [], reactions: {} });
 }
 
+/** How long someone let off the waitlist (or approved) has to buy their ticket before the next person gets the spot. */
+export const holdFor = (ev: EventRec) => new Date(Math.min(Date.now() + 12 * HOUR, Math.max(+new Date(ev.startsAt), Date.now() + HOUR))).toISOString();
+
 /** Let people off the waitlist, first come first served, while there's room. */
 export function promote(db: DB, ev: EventRec, url: PublicUrl) {
   const moved: Invite[] = [];
   for (const w of ev.invites.filter((i) => i.status === "waitlist").sort((a, b) => (a.respondedAt ?? "").localeCompare(b.respondedAt ?? ""))) {
-    if (heads(ev) + 1 + w.plusOnes > capOf(ev)) break;
-    w.status = "yes";
+    if (taken(ev) + 1 + w.plusOnes > capOf(ev)) break;
+    const pay = owes(ev, w);
+    w.status = pay ? "unpaid" : "yes";
+    if (pay) w.holdUntil = holdFor(ev);
     w.respondedAt = iso();
     moved.push(w);
     activity(db, ev, w);
@@ -700,8 +725,8 @@ export function promote(db: DB, ev: EventRec, url: PublicUrl) {
         kind: "event",
         urgent: true,
         title: `You're off the waitlist: ${ev.title}`,
-        text: `A spot opened up. You're going: ${whenWhere(ev)}.`,
-        say: `Good news: a spot opened up for ${ev.title}, so you're in! ${whenWhere(ev)}. Want me to put it on your calendar?`,
+        text: pay ? `A spot opened up. It's yours until ${timeFor(ev, w.holdUntil!, userById(db, w.userId))} if you buy your ticket (${money(ev.tickets!.price, ev.tickets!.currency)}).` : `A spot opened up. You're going: ${whenWhere(ev)}.`,
+        say: pay ? `A spot opened up for ${ev.title}! It's yours if you buy the ticket (${money(ev.tickets!.price, ev.tickets!.currency)}) by ${timeFor(ev, w.holdUntil!, userById(db, w.userId))}: ${url(`/i/${w.token}`)}` : `Good news: a spot opened up for ${ev.title}, so you're in! ${whenWhere(ev)}. Want me to put it on your calendar?`,
         eventId: ev.id,
         data: { page: url(`/i/${w.token}`) },
       });
@@ -740,6 +765,9 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
   if (g.status === "declined") fail("The host couldn't fit you in this time.");
   const plusOnes = Math.round(p.plusOnes ?? g.plusOnes);
   if (plusOnes < 0 || plusOnes > ev.maxPlusOnes) fail(ev.maxPlusOnes ? `Up to ${ev.maxPlusOnes} +1${ev.maxPlusOnes === 1 ? "" : "s"} for this one.` : "No +1s for this one.");
+  const paid = paidSale(ev, g);
+  if (paid && p.answer === "yes" && 1 + plusOnes !== paid.qty) fail(`Your ticket is for ${paid.qty === 1 ? "one" : paid.qty}. Ask the host to refund it if you need a different number.`);
+  if (paid && p.answer === "maybe") fail("You've got a ticket, so you're in. Say no if you can't make it.");
   const answers = { ...g.answers };
   for (const q of ev.questions) {
     const a = p.answers?.[q.id] ?? p.answers?.[q.q];
@@ -747,7 +775,7 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
     if (q.required && p.answer === "yes" && !answers[q.id]) fail(`The host asks: "${q.q}" (needed to say yes).`);
   }
   const before = g.status;
-  if (p.answer === "yes" && before === "yes" && heads(ev, g) + 1 + plusOnes > capOf(ev)) fail(`Not enough room for ${plusOnes} +1${plusOnes === 1 ? "" : "s"}: ${Math.max(capOf(ev) - heads(ev, g) - 1, 0)} left.`);
+  if (p.answer === "yes" && before === "yes" && taken(ev, g) + 1 + plusOnes > capOf(ev)) fail(`Not enough room for ${plusOnes} +1${plusOnes === 1 ? "" : "s"}: ${Math.max(capOf(ev) - taken(ev, g) - 1, 0)} left.`);
   g.plusOnes = plusOnes;
   g.answers = answers;
   g.note = p.note?.trim().slice(0, 280) || g.note;
@@ -755,12 +783,13 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
   g.respondedBy = p.by;
   for (const x of db.inbox) if (g.userId && x.userId === g.userId && x.key === `invite:${ev.id}` && !x.ackAt) x.ackAt = iso();
 
-  const needsOk = ev.approval && g.source === "link" && p.answer !== "no" && before !== "yes" && before !== "maybe";
+  const needsOk = ev.approval && g.source === "link" && p.answer !== "no" && before !== "yes" && before !== "maybe" && before !== "unpaid" && !paid;
   if (needsOk) (g.status = "requested"), (g.wants = p.answer as "yes" | "maybe"), (g.newFace = isNewFace(db, ev, g) || undefined);
-  else if (p.answer === "yes" && before !== "yes" && heads(ev, g) + 1 + plusOnes > capOf(ev)) {
+  else if (p.answer === "yes" && before !== "yes" && taken(ev, g) + 1 + plusOnes > capOf(ev)) {
     if (!ev.waitlist) fail(`${ev.title} is full (${capOf(ev)} spots).`);
     g.status = "waitlist";
-  } else g.status = p.answer;
+  } else g.status = p.answer === "yes" && owes(ev, g) ? "unpaid" : p.answer;
+  if (g.status !== "unpaid") g.holdUntil = undefined;
   ev.updatedAt = iso();
   activity(db, ev, g);
   // Unread heads-ups about an open plan keep up with who's going.
@@ -770,7 +799,8 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
   const name = guestName(db, g);
   const c = counts(ev);
   const label = g.status === "yes" ? "is in" : g.status === "maybe" ? "is a maybe" : g.status === "waitlist" ? "joined the waitlist" : g.status === "requested" ? "wants to come" : "can't make it";
-  for (const h of hostIds(ev))
+  // Unpaid isn't news yet: hosts hear when the ticket is bought.
+  if (g.status !== "unpaid") for (const h of hostIds(ev))
     queue(db, {
       userId: h,
       key: `rsvp:${ev.id}:${g.id}`,
@@ -787,7 +817,7 @@ export function rsvp(db: DB, ev: EventRec, who: { user?: User; guest?: Invite; n
               ? `${firstName({ name })} joined the waitlist for ${ev.title}.`
               : g.status === "maybe"
                 ? `${firstName({ name })} is a maybe for ${ev.title}${g.note ? ` ("${g.note}")` : ""}.`
-                : `${firstName({ name })} can't make ${ev.title}${g.note ? ` ("${g.note}")` : ""}.`,
+                : `${firstName({ name })} can't make ${ev.title}${g.note ? ` ("${g.note}")` : ""}.${paid ? ` They paid ${money(paid.amount, paid.currency)} for a ticket. Want to refund it?` : ""}`,
       eventId: ev.id,
       fromId: g.userId,
       fromAgent: !!g.note || !g.userId,
@@ -813,7 +843,7 @@ export function respond(db: DB, me: User, eventId: string, p: RsvpInput, url: Pu
 }
 
 /** Headcount is in (full, or RSVPs closed): expire the stragglers and hand the host the bookings to make. */
-function lock(db: DB, ev: EventRec, why: "full" | "closed") {
+export function lock(db: DB, ev: EventRec, why: "full" | "closed") {
   ev.status = "locked";
   for (const i of ev.invites) if (i.status === "pending" && (why === "closed" || !ev.waitlist)) i.status = "expired";
   const c = counts(ev);
@@ -847,7 +877,7 @@ export function seesPlace(ev: EventRec, u: User | undefined, part: "name" | "add
   return isHost(ev, u.id) || ev.invites.some((i) => i.userId === u.id && i.status === "yes");
 }
 /** Who sees the join link: hosts and people who said yes or maybe, or everyone if the host says so. */
-export const seesLink = (ev: EventRec, going: boolean) => ev.linkShown === "all" || going;
+export const seesLink = (ev: EventRec, going: boolean) => (ev.linkShown === "all" && !ev.tickets) || going;
 
 /** Where to show up, as much of it as this viewer may see. `going` = host or said yes. */
 export function placeFor(ev: EventRec, going: boolean): { name: string; address?: string; url?: string; hidden?: string } | undefined {
@@ -880,6 +910,10 @@ export function sweep(db: DB, url: PublicUrl) {
   sweepLucky(db, url);
   const t = Date.now();
   for (const ev of db.events) {
+    // Tickets nobody paid for in time: the spot goes to the next person waiting.
+    const lapsed = ev.status === "inviting" || ev.status === "locked" ? ev.invites.filter((i) => i.status === "unpaid" && i.holdUntil && +new Date(i.holdUntil) < t) : [];
+    for (const i of lapsed) i.holdUntil = undefined;
+    if (lapsed.length) promote(db, ev, url);
     if (ev.status === "inviting") {
       let changed = false;
       for (const i of ev.invites)
@@ -983,7 +1017,7 @@ export interface UpdateInput extends Settings {
 
 /** Tell every member on the event (and the other hosts) about something. */
 export function notifyGuests(db: DB, ev: EventRec, me: User, key: string, p: { title: string; say: string; text: string; urgent?: boolean; fromAgent?: boolean; who?: RSVP[]; skip?: string[] }) {
-  const who = p.who ?? ["yes", "maybe", "pending", "waitlist"];
+  const who = p.who ?? ["yes", "maybe", "pending", "waitlist", "unpaid"];
   for (const i of ev.invites.filter((x) => x.userId && who.includes(x.status) && !p.skip?.includes(x.userId)))
     queue(db, { userId: i.userId!, key: `event:${ev.id}:${key}`, kind: key.startsWith("blast") ? "blast" : "event", urgent: !!p.urgent, title: p.title, text: p.text, say: p.say, eventId: ev.id, fromId: me.id, fromAgent: p.fromAgent });
   for (const h of hostIds(ev).filter((h) => h !== me.id && !p.skip?.includes(h)))
@@ -1025,11 +1059,12 @@ export function updateEvent(db: DB, me: User, eventId: string, p: UpdateInput, u
   if (p.tagAlong && ev.status === "inviting") broadcastRoom(db, me, ev), broadcast(db, ev, url);
   if (!p.cancel) settle(db, ev);
   if (ev.call?.url && !hadLink && ev.status !== "draft")
-    notifyGuests(db, ev, me, "call", { title: `${ev.title}: join link`, text: `${callLabel(ev.call)}: ${ev.call.url}`, say: `The ${callLabel(ev.call)} link for ${ev.title} is in: ${ev.call.url}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ["yes", "maybe"] });
+    notifyGuests(db, ev, me, "call", { title: `${ev.title}: join link`, text: `${callLabel(ev.call)}: ${ev.call.url}`, say: `The ${callLabel(ev.call)} link for ${ev.title} is in: ${ev.call.url}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ev.tickets ? ["yes"] : ["yes", "maybe"] });
   const note = p.note?.trim().slice(0, 280);
   if (p.cancel) {
     ev.status = "cancelled";
-    notifyGuests(db, ev, me, "cancel", { urgent: true, title: `${ev.title} is cancelled`, text: `${me.name} called off ${ev.title} (${before}).${note ? ` "${note}"` : ""}`, say: `Heads up: ${firstName(me)} cancelled ${ev.title}.${note ? ` They said: "${note}"` : ""}`, fromAgent: !!note });
+    const refunds = refundAll(ev);
+    notifyGuests(db, ev, me, "cancel", { urgent: true, title: `${ev.title} is cancelled`, text: `${me.name} called off ${ev.title} (${before}).${refunds ? " Tickets are being refunded." : ""}${note ? ` "${note}"` : ""}`, say: `Heads up: ${firstName(me)} cancelled ${ev.title}.${refunds ? " If you bought a ticket, your money is on its way back." : ""}${note ? ` They said: "${note}"` : ""}`, fromAgent: !!note });
     ev.posts.push({ id: id("po"), by: `u:${me.id}`, name: me.name, kind: "update", text: `Cancelled.${note ? ` ${note}` : ""}`, at: iso(), replies: [], reactions: {} });
   } else {
     const after = whenWhere(ev, undefined, ev.placeShown === "going");
@@ -1080,7 +1115,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     endsAt: ev.endsAt,
     place: ev.placeTbd ? undefined : placeView(ev, amHost || mine?.status === "yes"),
     getThere: ev.placeTbd ? undefined : gettingThere(placeFor(ev, amHost || mine?.status === "yes"), me),
-    online: callView(ev, seesLink(ev, amHost || mine?.status === "yes" || mine?.status === "maybe")),
+    online: callView(ev, seesLink(ev, amHost || isIn(ev, mine))),
     where: ev.polls.filter((p) => p.kind === "where").slice(-1).map((p) => tally(db, ev, p, me))[0],
     description: ev.description,
     dressCode: ev.dressCode,
@@ -1095,6 +1130,8 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
     playlist: ev.music || ev.songs?.length || ev.links.playlist ? (({ songs, ...rest }) => ({ ...rest, count: songs.length, top: songs.slice(0, 15) }))(songsView(ev, `u:${me.id}`, seeNames)) : undefined,
     questions: ev.questions,
     chipIn: ev.chipIn,
+    tickets: ticketsView(ev, amHost, mine, url(mine ? `/i/${mine.token}` : `/e/${ev.id}`)),
+    invitation: ev.look,
     links: ev.links,
     polls: ev.polls.filter((p) => p.kind !== "where").map((p) => ({ id: p.id, q: p.q, kind: p.kind, multi: p.multi, closed: !!p.closed, picked: p.picked, options: p.options.map((o) => ({ id: o.id, label: o.label, votes: (p.votes[o.id] ?? []).length, mine: (p.votes[o.id] ?? []).includes(`u:${me.id}`) })) })),
     bring: ev.bring.map((b) => ({ id: b.id, what: b.what, by: b.byName, mine: b.by === `u:${me.id}` })),
@@ -1109,6 +1146,7 @@ export function eventView(db: DB, me: User, ev: EventRec, url: PublicUrl) {
           declined: names("no"),
           noAnswer: names("expired"),
           waitlist: names("waitlist"),
+          notPaid: ev.tickets ? names("unpaid") : undefined,
           requests: ev.invites.filter((i) => i.status === "requested").map((i) => ({ guestId: i.id, name: guestName(db, i), wants: i.wants, plusOnes: i.plusOnes, ...(i.userId ? { answers: i.answers, note: i.note } : { answersAndNote: "On the page (guest without a Huddle account)" }) })),
           upNext: ev.shortlist.filter((x) => !ev.invites.some((i) => i.userId === x)).slice(0, 5).map((x) => userById(db, x).name),
           bookings: ev.bookings,

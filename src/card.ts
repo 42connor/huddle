@@ -7,6 +7,14 @@ export const esc = (s: unknown) =>
   String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]!);
 
 /** Poster colours: a field and the ink that sits on it. Also used by the web pages. */
+/** The event's colours: the host's own (Premium), with whichever of black or white reads better on it, or its theme. */
+export function lookOf(ev: { theme: Theme; look?: { color?: string } }) {
+  const c = ev.look?.color;
+  if (!c) return THEME[ev.theme] ?? THEME.tomato;
+  const [r, g, b] = [1, 3, 5].map((i) => parseInt(c.slice(i, i + 2), 16) / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+  return { bg: c, fg: 0.2126 * r + 0.7152 * g + 0.0722 * b > 0.179 ? "#17110f" : "#ffffff" };
+}
+
 export const THEME: Record<Theme, { bg: string; fg: string }> = {
   tomato: { bg: "#F2402A", fg: "#FFF6EE" },
   lime: { bg: "#C9F03C", fg: "#12160A" },
@@ -116,6 +124,7 @@ ${qrSvg(d.link, qrX, qrY, qrSize, INK)}
 export interface PosterData {
   title: string;
   theme: Theme;
+  look?: { color?: string };
   when: string;
   where?: string;
   host: string;
@@ -124,7 +133,7 @@ export interface PosterData {
 /** 1200 x 630 link preview for an event page: the poster colour, the title huge, when and who. */
 export function posterSvg(d: PosterData) {
   const W = 1200, H = 630;
-  const t = THEME[d.theme] ?? THEME.tomato;
+  const t = lookOf(d);
   const title = plain(d.title) || "Untitled";
   const size = title.length > 34 ? 84 : title.length > 20 ? 104 : 128;
   const lines = wrap(title, Math.floor(1080 / (size * 0.6)), 3);

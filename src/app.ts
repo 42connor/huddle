@@ -10,13 +10,15 @@ import { addSongs, drawStraws, removeSong, songsText, upSong } from "./fun.js";
 import { discover, fmt, isSettled, guestName, guestOf, hosted, isHost, myEvents, placeFor, planEvent, rsvp, sendInvites, sweep, updateEvent, type PublicUrl, type Settings } from "./events.js";
 import { actor, addBring, addPhoto, addPost, blast, claimBring, createPoll, deletePost, guestAction, markPaid, pickOption, react, reply, vote, type GuestAction, type Who } from "./party.js";
 import { connectCardSvg, posterSvg, qrOnly } from "./card.js";
-import { adminPage, CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, profilePage, ticketPage } from "./pages.js";
+import { adminPage, CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing, layout, loginPage, mePage, messagePage, profileForm, premiumPage, profilePage, ticketPage } from "./pages.js";
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
 import { answerListening, setListening } from "./listen.js";
 import { accountOn, addAccount, linkAccounts, linked, setKind, unlinkAccount } from "./accounts.js";
 import { makeMeetings, type MeetingConfig } from "./meetings.js";
+import { makeStripe, stripeOn, type StripeConfig } from "./stripe.js";
+import { grantPremium, isIn, isPremium, needPremium } from "./premium.js";
 import { configureMaps, looksLikeMapsLink, mapsTick, originOf, pinFresh, resolvePlace, type PlaceIn } from "./maps.js";
 import { ICONS } from "./icons.js";
 import type { Png } from "./render.js";
@@ -30,6 +32,8 @@ export interface AppOptions {
   limits?: Record<string, unknown>;
   /** Zoom and Google app credentials, for Huddle-made meetings. Without them, hosts' agents make the links. */
   meetings?: MeetingConfig;
+  /** Payments: on only with a key and a webhook secret (stripe.ts). */
+  stripe?: StripeConfig;
   /** Maps keys from the environment: GOOGLE_MAPS_API_KEY, APPLE_MAPS_TEAM_ID / _KEY_ID / _PRIVATE_KEY, MAPS_GEOCODER. Defaults to limits. */
   maps?: Record<string, unknown>;
 }
@@ -39,7 +43,7 @@ const FORM_MAX = 64 * 1024;
 const UPLOAD_MAX = 6 * 1024 * 1024;
 const DAY = 86_400;
 
-const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
+const CSP = "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'self'; connect-src 'self'; form-action 'self' https://checkout.stripe.com https://billing.stripe.com https://connect.stripe.com; frame-ancestors 'none'; base-uri 'none'; object-src 'none'";
 const baseHeaders = { "x-content-type-options": "nosniff", "referrer-policy": "same-origin" };
 
 const html = (body: string, status = 200, extra: HeadersInit = {}) =>
@@ -91,6 +95,7 @@ export function makeApp(opts: AppOptions): Handler {
   const { store, png } = opts;
   const meet = opts.meetings?.zoom || opts.meetings?.google ? makeMeetings(opts.meetings, store) : undefined;
   /** Huddle's owners, by account id (OWNER_IDS, comma-separated). Usernames can change hands, ids can't. */
+  const pay = stripeOn(opts.stripe) ? makeStripe(opts.stripe!, store) : undefined;
   const isOwner = (id: string) => String(opts.limits?.OWNER_IDS ?? "").split(",").map((x) => x.trim()).filter(Boolean).includes(id);
   // Operator setting: link accounts the operator knows are one person's ("id,id"), once, at start.
   const pair = String(opts.limits?.LINK_ACCOUNTS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
@@ -199,7 +204,7 @@ export function makeApp(opts: AppOptions): Handler {
         if (!me) return json({ error: "Unknown or missing Huddle key." }, 401);
         await noteClient(store, me, req);
         if (method !== "POST") return json({ error: "POST only (stateless server)." }, 405);
-        const server = buildServer({ store, userId: me, url, png, settle: meet && (() => meet.reconcile(url)), makesFor: meet?.makesFor });
+        const server = buildServer({ store, userId: me, url, png, settle: async () => { await meet?.reconcile(url); await pay?.reconcile(url); }, sells: pay && { price: pay.priceLabel, feePercent: pay.feePercent }, makesFor: meet?.makesFor });
         const transport = new WebStandardStreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
         await server.connect(transport);
         try {
@@ -207,6 +212,13 @@ export function makeApp(opts: AppOptions): Handler {
         } finally {
           void server.close();
         }
+      }
+
+      if (path === "/stripe/webhook") {
+        if (!pay || method !== "POST") return text("Not found", 404);
+        const raw = await req.text();
+        if (raw.length > 512_000) return text("Too big", 413);
+        return (await pay.webhook(raw, req.headers.get("stripe-signature") ?? "", url)) ? text("ok") : text("Bad signature", 400);
       }
 
       if (method === "POST") {
@@ -258,7 +270,7 @@ export function makeApp(opts: AppOptions): Handler {
           const w = whoFor(db, ev, me, jar);
           const going = isHost(ev, w.user?.id) || w.guest?.status === "yes";
           const place = placeFor(ev, going);
-          const join = (going || w.guest?.status === "maybe") && ev.call?.url;
+          const join = (isHost(ev, w.user?.id) || isIn(ev, w.guest)) && ev.call?.url;
           return [
             "BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Huddle//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH", "BEGIN:VEVENT",
             `UID:${ev.id}@huddle`, `DTSTAMP:${icsDate(new Date().toISOString())}`, `DTSTART:${icsDate(ev.startsAt)}`,
@@ -279,7 +291,7 @@ export function makeApp(opts: AppOptions): Handler {
       if ((m = path.match(/^\/e\/([\w-]+)\/og\.png$/))) {
         const d = store.tx((db) => {
           const ev = db.events.find((e) => e.id === m![1]);
-          return ev && { key: `og:${ev.id}:${ev.updatedAt}`, title: ev.title, theme: ev.theme, when: ev.dateTbd ? "Date to be decided" : fmt(ev.startsAt, ev.tz), where: ev.placeShown === "going" ? ev.area : (ev.place?.name ?? ev.area), host: userById(db, ev.hostId).name };
+          return ev && { key: `og:${ev.id}:${ev.updatedAt}`, title: ev.title, theme: ev.theme, look: ev.look, when: ev.dateTbd ? "Date to be decided" : fmt(ev.startsAt, ev.tz), where: ev.placeShown === "going" ? ev.area : (ev.place?.name ?? ev.area), host: userById(db, ev.hostId).name };
         });
         if (!d) return text("Not found", 404);
         return bytes(await cachedPng(d.key, () => posterSvg(d), 1200), "image/png", "public, max-age=300");
@@ -381,7 +393,20 @@ export function makeApp(opts: AppOptions): Handler {
         const withFlash = (s: string) => (fl ? s.replace(/(<header[\s\S]*?<\/header>)/, `$1<div class="wrap"><div class="flash${fl.bad ? " bad" : ""}">${fl.text.replace(/[<>&]/g, "")}</div></div>`) : s);
 
         if (path === "/me" && method === "GET")
-          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, owner: linked(db, me!).some((x) => isOwner(x.id)), joinable: joinable(db, me!), feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id) }))));
+          return page(withFlash(tx((db, me) => mePage({ db, me: me!, url, owner: linked(db, me!).some((x) => isOwner(x.id)), joinable: joinable(db, me!), feed: pending(db, me!).slice(0, 12).map((x) => ({ say: x.say, title: x.title, eventId: x.eventId })), events: myEvents(db, me!), open: discover(db, me!).slice(0, 6), calls: meet?.connections(db, me!.id), selling: !!pay }))));
+        // Where ticket money goes: the host's own Stripe account, set up on Stripe's pages.
+        if ((m = path.match(/^\/me\/payouts(?:\/(again|back))?$/))) {
+          if (!pay) return page(messagePage("Not set up", "Payments aren't set up on this Huddle yet."), 404);
+          const uid = tx((_, me) => me!.id);
+          try {
+            if (m[1] === "back" && method === "GET") return flash((await pay.payoutsBack(uid)) ? "You're set to sell tickets." : "Stripe still needs a few details before you can sell tickets."), redirect("/me#payouts");
+            if (m[1] === "again" ? method === "GET" : !m[1] && method === "POST") return redirect(await pay.startPayouts(uid, method === "POST" ? (await form()).country : undefined, url));
+          } catch (e) {
+            if (!(e instanceof UserError)) throw e;
+            return flash(e.message, true), redirect("/me#payouts");
+          }
+          return text("Not found", 404);
+        }
         // Connect Zoom or Google so Huddle can make meeting links (see meetings.ts).
         if ((m = path.match(/^\/me\/(connect|disconnect)\/([a-z]+)(\/callback)?$/))) {
           const [, verb, prov, back] = m;
@@ -491,7 +516,7 @@ export function makeApp(opts: AppOptions): Handler {
             const copy = u.searchParams.get("copy");
             return page(tx((db, me) => {
               const src = copy ? db.events.find((e) => e.id === copy && isHost(e, me!.id)) : undefined;
-              return eventForm(me!, src && { ...src, startsAt: undefined as unknown as string, endsAt: undefined }, { action: copy && src ? `/new?copy=${src.id}` : "/new", copy: !!src });
+              return eventForm(me!, src && { ...src, startsAt: undefined as unknown as string, endsAt: undefined }, { action: copy && src ? `/new?copy=${src.id}` : "/new", copy: !!src, ...sells(db, me!) });
             }));
           }
           const f = await form();
@@ -512,7 +537,7 @@ export function makeApp(opts: AppOptions): Handler {
             return flash("Your page is up. Share the link, or invite friends below."), redirect(`/e/${evId}`);
           } catch (e) {
             if (!(e instanceof UserError)) throw e;
-            return page(tx((_, me) => eventForm(me!, formEvent(f), { action: req.url.replace(u.origin, ""), error: e.message })), 400);
+            return page(tx((db, me) => eventForm(me!, formEvent(f), { action: req.url.replace(u.origin, ""), error: e.message, ...sells(db, me!) })), 400);
           }
         }
       }
@@ -550,6 +575,12 @@ export function makeApp(opts: AppOptions): Handler {
           });
           return out ? page(out) : back("RSVP yes to get a ticket.");
         }
+        // Back from Stripe: read how it went there, so they aren't left waiting.
+        if (action === "paid" && method === "GET") {
+          const gid = tx((db, me) => whoFor(db, db.events.find((e) => e.id === evId)!, me, jar).guest?.id);
+          const paid = pay && gid ? await pay.ticketReturned(evId, gid, url).catch(() => false) : false;
+          return back(paid ? "Paid. You're going!" : "Stripe is still confirming your payment. This page updates once it's through.");
+        }
         if (action === "door" && method === "GET") {
           const out = tx((db, me) => {
             const ev = db.events.find((e) => e.id === evId)!;
@@ -573,7 +604,7 @@ export function makeApp(opts: AppOptions): Handler {
           if (method === "GET") {
             const out = tx((db, me) => {
               const ev = db.events.find((e) => e.id === evId)!;
-              return me && isHost(ev, me.id) ? eventForm(me, ev, { action: `/e/${evId}/edit` }) : undefined;
+              return me && isHost(ev, me.id) ? eventForm(me, ev, { action: `/e/${evId}/edit`, ...sells(db, userById(db, ev.hostId)) }) : undefined;
             });
             return out ? page(out) : back("Only a host can edit this.");
           }
@@ -590,7 +621,7 @@ export function makeApp(opts: AppOptions): Handler {
             });
           } catch (e) {
             if (!(e instanceof UserError)) throw e;
-            return page(tx((db, me) => eventForm(me!, { ...db.events.find((x) => x.id === evId)!, ...formEvent(f) }, { action: `/e/${evId}/edit`, error: e.message })), 400);
+            return page(tx((db, me) => eventForm(me!, { ...db.events.find((x) => x.id === evId)!, ...formEvent(f) }, { action: `/e/${evId}/edit`, error: e.message, ...sells(db, userById(db, db.events.find((x) => x.id === evId)!.hostId)) })), 400);
           }
           return back("Saved. Guests hear about time or place changes.");
         }
@@ -613,7 +644,7 @@ export function makeApp(opts: AppOptions): Handler {
           // Check permission before storing anything.
           tx((db, me) => {
             const ev = db.events.find((e) => e.id === evId)!;
-            if (isPoster) hosted(db, me ?? fail401(), evId);
+            if (isPoster) hosted(db, me ?? fail401(), evId), needPremium(db, ev.hostId, "Your own image on the invitation");
             else {
               const w = whoFor(db, ev, me, jar);
               if (!isHost(ev, w.user?.id) && (!w.guest || w.guest.status === "declined")) throw new UserError("RSVP first to add photos.");
@@ -636,8 +667,21 @@ export function makeApp(opts: AppOptions): Handler {
           return uploaded() ?? redirect(isPoster ? `/e/${evId}/edit` : `/e/${evId}#photos`);
         }
 
+        const toPay = async (guestId: string) => {
+          if (!pay) return back("The host's payments are off right now. Try again later.");
+          try {
+            return redirect((await pay.pay(evId, guestId, url)) ?? `/e/${evId}`);
+          } catch (e) {
+            if (!(e instanceof UserError)) throw e;
+            return flash(e.message, true), redirect(`/e/${evId}`);
+          }
+        };
         const f = await form();
         try {
+          if (action === "pay") {
+            const gid = tx((db, me) => whoFor(db, db.events.find((e) => e.id === evId)!, me, jar).guest?.id);
+            return gid ? await toPay(gid) : back("RSVP first.");
+          }
           if (action === "rsvp") {
             const isNew = tx((db, me) => {
               const ev = db.events.find((e) => e.id === evId)!;
@@ -651,9 +695,10 @@ export function makeApp(opts: AppOptions): Handler {
               const ev = db.events.find((e) => e.id === evId)!;
               const w = whoFor(db, ev, me, jar);
               const r = rsvp(db, ev, w.user ? { user: w.user, guest: w.guest } : w.guest ? { guest: w.guest } : { name: f.name, contact: f.contact }, { answer, by: "human", plusOnes: f.plusOnes ? Number(f.plusOnes) : undefined, answers }, url);
-              return { token: r.inv.token, status: r.inv.status, linkGuest: !w.user };
+              return { token: r.inv.token, id: r.inv.id, status: r.inv.status, linkGuest: !w.user };
             });
             if (out.linkGuest) cookie(`hg_${evId}`, out.token, 180 * DAY);
+            if (out.status === "unpaid") return await toPay(out.id);
             const said: Record<string, string> = { yes: "You're going!", maybe: "Marked as maybe.", no: "Got it. The host knows you can't make it.", waitlist: "It's full, so you're on the waitlist. You'll move up if a spot opens.", requested: "Sent. The host will approve you soon." };
             return back(said[out.status] ?? "Saved.");
           }
@@ -724,7 +769,7 @@ export function makeApp(opts: AppOptions): Handler {
                 return "#activity";
               }
               case "guest": {
-                const a = (["approve", "decline", "remove", "checkin", "uncheckin", "going", "waitlist"] as const).find((x) => x === f.a) as GuestAction | undefined;
+                const a = (["approve", "decline", "remove", "checkin", "uncheckin", "going", "waitlist", "refund"] as const).find((x) => x === f.a) as GuestAction | undefined;
                 if (!a) throw new UserError("Unknown action.");
                 guestAction(db, ev, w.user ?? fail401(), f.g ?? "", a, url);
                 return f.back === "door" ? "door" : "#host";
@@ -752,9 +797,38 @@ export function makeApp(opts: AppOptions): Handler {
         }
       }
 
+      if (path === "/premium" || /^\/premium\/(done|manage)$/.test(path)) {
+        const uid = tx((_, me) => me?.id);
+        try {
+          if (path === "/premium" && method === "GET") {
+            const fl = takeFlash();
+            return page(tx((db, me) => premiumPage(db, me, pay && { price: pay.priceLabel, feePercent: pay.feePercent }, fl)));
+          }
+          if (!uid) return redirect("/login");
+          if (!pay) return page(messagePage("Not on sale yet", "Premium can't be bought on this Huddle yet."), 404);
+          if (path === "/premium" && method === "POST") return redirect(await pay.startPremium(uid, url));
+          if (path === "/premium/manage" && method === "POST") return redirect(await pay.portal(uid, url));
+          if (path === "/premium/done" && method === "GET") return flash((await pay.returned(uid)) ? "You're on Premium." : "Stripe is still confirming your payment. Check back in a minute."), redirect("/premium");
+        } catch (e) {
+          if (!(e instanceof UserError)) throw e;
+          return flash(e.message, true), redirect("/premium");
+        }
+        return text("Not found", 404);
+      }
+
       if (path === "/admin" && method === "GET") {
         const out = tx((db, me) => (me && linked(db, me).some((x) => isOwner(x.id)) ? adminPage(db, me) : undefined));
         if (out) return page(out);
+      }
+      if ((m = path.match(/^\/admin\/(u_[\w-]+)\/premium$/)) && method === "POST") {
+        const f = await form();
+        const done = tx((db, me) => {
+          const u = me && linked(db, me).some((x) => isOwner(x.id)) ? db.users.find((x) => x.id === m![1]) : undefined;
+          if (u) grantPremium(u, f.on === "1");
+          return u && `@${u.username} ${f.on === "1" ? "has Premium" : "no longer has Premium from you"}.`;
+        });
+        if (done) return flash(done), redirect(`/admin/${m[1]}`);
+        return page(messagePage("Not found", "Nothing lives at this address."), 404);
       }
       if ((m = path.match(/^\/admin\/(u_[\w-]+)$/))) {
         const id = m[1];
@@ -794,9 +868,10 @@ export function makeApp(opts: AppOptions): Handler {
   // deleted: settle that before answering, so the page or agent sees the link.
   return async (req, info) => {
     const res = await handle(req, info);
-    if (meet && req.method === "POST") {
+    if ((meet || pay) && req.method === "POST") {
       const base = (opts.publicUrl ?? new URL(req.url).origin).replace(/\/$/, "");
-      await meet.reconcile((p) => base + p);
+      await meet?.reconcile((p) => base + p);
+      await pay?.reconcile((p) => base + p);
     }
     return res;
   };
@@ -865,6 +940,9 @@ function saveProfileForm(db: DB, me: User, f: Record<string, string> & { _all: U
   if (!admin && !f.maxSpend) me.rules.maxSpend = undefined;
 }
 
+/** What the host form can offer: Premium, and whether tickets have somewhere to be paid. */
+const sells = (db: DB, host: User) => ({ premium: isPremium(db, host), payouts: !!host.payouts?.ready, currency: host.payouts?.currency });
+
 const num = (s?: string) => (s && s.trim() !== "" && !isNaN(Number(s)) ? Number(s) : undefined);
 
 /** The host form's fields, as event settings. */
@@ -894,6 +972,9 @@ function settingsFrom(f: Record<string, string> & { _all: URLSearchParams }, isN
     guestList: (["all", "guests", "count"] as const).find((v) => v === f.guestList),
     questions: (f.questions ?? "").split("\n"),
     chipIn: chip.amount || chip.venmo || chip.cashapp || chip.paypal ? chip : isNew ? undefined : null,
+    // Only when the form had them (a free host's doesn't).
+    ticketPrice: f.ticketPrice === undefined ? undefined : (num(f.ticketPrice) ?? null),
+    invitation: f.lookWords === undefined ? undefined : { color: f.lookOn ? (f.lookColor ?? "") : "", words: f.lookWords },
     dressCode: f.dressCode ?? "",
     playlist: f.playlist ?? "",
     music: f.music ?? "",
@@ -912,6 +993,8 @@ function formEvent(f: Record<string, string>): Partial<EventRec> {
     place: f.placeName || f.placeUrl ? { name: f.placeName ?? "", address: f.address, url: f.placeUrl } : undefined,
     description: f.description,
     dressCode: f.dressCode,
+    ...(f.lookWords !== undefined ? { look: { color: f.lookOn ? f.lookColor : undefined, words: f.lookWords } } : {}),
+    ...(num(f.ticketPrice) ? { tickets: { price: Math.round(num(f.ticketPrice)! * 100), currency: "" } } : {}),
     startsAt: f.startsAtIso || undefined,
     endsAt: f.endsAtIso || undefined,
     capacity: num(f.capacity),

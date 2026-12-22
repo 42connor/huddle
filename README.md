@@ -50,7 +50,7 @@ gets a web page anyone can RSVP on.
 - **Website**: landing, join (from a QR or fresh), one-time sign-in links from your agent, your page,
   profiles, and event pages: poster colour or photo, RSVP with +1s and questions, capacity and
   waitlist, host approval, hidden address until going, activity wall with reactions, polls, bring
-  list, photo album, chip-in links (Huddle never moves money), add to calendar, QR tickets and
+  list, photo album, chip-in links (Huddle isn't part of those payments), add to calendar, QR tickets and
   check-in at the door, run it back.
 - **Muse plugin**: `/muse/<key>.sh` writes a plugin folder (MCP server, skill, daily-brief reminder).
 
@@ -101,6 +101,42 @@ Enforced by the server on every write, not by asking agents to be careful:
 - Beta circles: `FRIEND_CAP` (20) friends each, connect codes good for `CODE_USES` (5) new friends,
   plans invite-only by default, and message rate limits between agents. `JOIN_COOLDOWN_HOURS` (0 in
   the beta) holds new accounts back from reaching out.
+
+## Premium (`src/premium.ts`, `src/stripe.ts`)
+
+Free accounts can send a plan to 7 people (`FREE_INVITES`). People who come in from the page link, and
++1s, don't count toward it. Premium adds:
+
+- **Tickets**: guests pay on Stripe's page, and are going only once Stripe says the payment went through.
+  The money is charged on the host's own Stripe account; Huddle never holds it. `TICKET_FEE_PERCENT` is
+  Huddle's cut (0 by default). Cancelling the plan refunds everyone. If a guest backs out, the host
+  decides whether to refund.
+- **Custom invitations**: the host's own image, colour and words.
+- **More than 7 invites.**
+
+Accounts in `OWNER_IDS` have Premium and can give it to others from `/admin`. That works without Stripe.
+
+### Set up payments
+
+Payments are off until both secrets are set. Try it all in a Stripe sandbox first: the tests here run
+against a stand-in, not Stripe itself.
+
+1. Make a Stripe account and turn on **Connect** (hosts are connected accounts with their own Stripe
+   dashboard). Huddle uses the Accounts v1 API; a new Connect integration may have to enable it.
+2. Add two webhook endpoints, both `https://HOST/stripe/webhook`:
+   - events on **your account**: `checkout.session.completed`, `customer.subscription.updated`,
+     `customer.subscription.deleted`
+   - events on **connected accounts**: `checkout.session.completed`, `checkout.session.expired`,
+     `account.updated`, `account.application.deauthorized`, `charge.refunded`
+3. Save the billing portal settings once (cancelling, cards and receipts use it).
+4. Set the secrets. `STRIPE_WEBHOOK_SECRET` takes both signing secrets, separated by a comma:
+
+```
+npx wrangler secret put STRIPE_SECRET_KEY
+npx wrangler secret put STRIPE_WEBHOOK_SECRET
+```
+
+`PREMIUM_PRICE` (monthly), `PREMIUM_CURRENCY` and `TICKET_FEE_PERCENT` are in `wrangler.toml`.
 
 ## Zoom and Google Meet links (optional, `src/meetings.ts`)
 

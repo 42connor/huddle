@@ -2,7 +2,10 @@
 // each event's own poster colour. Everything is server-rendered HTML with plain forms; a little
 // JS (CLIENT_JS) resizes photo uploads, copies links and plays the landing page's chat.
 import { THEMES, type DB, type EventRec, type Invite, type User } from "./store.js";
-import { esc, THEME } from "./card.js";
+import { esc, lookOf, THEME } from "./card.js";
+import { hasSub, isIn, isPremium, money, paidSale, sameperson, takings } from "./premium.js";
+import { COUNTRIES, countryOf } from "./stripe.js";
+import { LIMITS } from "./guard.js";
 import { birthdayLabel, firstName, friendIds, friendship, userById } from "./social.js";
 import { requestCard, requestSummary } from "./requests.js";
 import { openIn, songList } from "./fun.js";
@@ -45,7 +48,7 @@ input[type=checkbox],input[type=radio]{width:auto;accent-color:var(--ink)}
 .av{width:44px;height:44px;border-radius:50%;display:inline-grid;place-items:center;font:800 16px Syne,sans-serif;color:#fff;overflow:hidden;flex:0 0 auto}
 .av img{width:100%;height:100%;object-fit:cover}img[src^="/c/"]{box-shadow:0 0 0 1.5px var(--line)}.av.sm{width:34px;height:34px;font-size:13px}.av.lg{width:84px;height:84px;font-size:30px}
 /* event page */
-.ev{display:grid;grid-template-columns:1fr;gap:0}
+.ev{display:grid;grid-template-columns:minmax(0,1fr);gap:0}
 .poster{background:var(--t-bg);color:var(--t-fg);aspect-ratio:1/1;max-height:72vh;width:100%;display:grid;place-items:center;overflow:hidden;position:relative}
 .poster img{width:100%;height:100%;object-fit:cover}.poster .emo{font-size:min(38vw,220px);line-height:1}
 .poster .mark{position:absolute;left:20px;top:16px;font:800 22px Syne,sans-serif;letter-spacing:-.03em;color:var(--t-fg);text-decoration:none}
@@ -87,7 +90,7 @@ table{width:100%;border-collapse:collapse;font-size:15px}td,th{text-align:left;p
 .feed li{padding:12px 0;border-top:1.5px solid var(--line);list-style:none}.feed{padding:0;margin:0}
 code{font:14px ui-monospace,Menlo,monospace;word-break:break-all;background:var(--soft);padding:12px 14px;border-radius:12px;display:block}
 @media (min-width:900px){
- .ev{grid-template-columns:minmax(380px,46%) 1fr;align-items:start}
+ .ev{grid-template-columns:minmax(380px,46%) minmax(0,1fr);align-items:start}
  .poster{position:sticky;top:0;height:100vh;max-height:none;aspect-ratio:auto}.poster .emo{font-size:min(16vw,220px)}.poster .mark{left:32px;top:26px;font-size:26px}
  .evmain{padding:40px 48px 80px}
 }
@@ -413,7 +416,7 @@ export function landing(me?: User, host = "") {
 <section class="band dark"><div class="wrap split"><div class="rv"><span class="eb">Friends</span><h2>Scan to be friends.</h2><p class="muted" style="font-size:20px;max-width:30ch">Your card shows your name and your agent. A friend scans it and you're connected, and from then on your agents talk to each other.</p></div><img class="rv" src="/card-sample.png" alt="A Huddle connect card with a QR code" width="600" height="900"></div></section>
 
 <section class="end"><div class="wrap rv"><h2>Throw something this week.</h2><a class="btn" href="${me ? "/new" : "/join"}">${me ? "Host something" : "Start your Huddle"}</a></div></section>
-<footer class="wrap foot"><span class="wordmark" style="font-size:22px">huddle</span><span>Made by <a href="https://socialacolyte.github.io/">SocialAcolyte</a></span></footer>`,
+<footer class="wrap foot"><span class="wordmark" style="font-size:22px">huddle</span><span><a href="/premium">Premium</a></span><span>Made by <a href="https://socialacolyte.github.io/">SocialAcolyte</a></span></footer>`,
   });
 }
 
@@ -467,7 +470,7 @@ export interface EventPageData {
   url: PublicUrl;
 }
 
-const statusLabel: Record<string, string> = { yes: "You're going", maybe: "You're a maybe", no: "You can't make it", pending: "You're invited", waitlist: "You're on the waitlist", requested: "Waiting for the host's OK", expired: "Your invite ran out", declined: "The host couldn't fit you in" };
+const statusLabel: Record<string, string> = { yes: "You're going", maybe: "You're a maybe", no: "You can't make it", pending: "You're invited", waitlist: "You're on the waitlist", requested: "Waiting for the host's OK", expired: "Your invite ran out", declined: "The host couldn't fit you in", unpaid: "Almost in: your ticket isn't paid yet" };
 
 /** A join request as the host sees it: more about the person as the event gets bigger; new faces flagged, never ranked down. */
 function requestHtml(c: ReturnType<typeof requestCard>, act: (gid: string, a: string, label: string, alt?: boolean) => string) {
@@ -529,7 +532,7 @@ ${go.fromYou ? `<span class="go-eta" data-any="${esc(cap(go.fromYou))}"${MODES.m
 
 export function eventPage(d: EventPageData) {
   const { db, ev, who, me, url } = d;
-  const t = THEME[ev.theme] ?? THEME.tomato;
+  const t = lookOf(ev);
   const host = userById(db, ev.hostId);
   const hosts = hostIds(ev).map((h) => userById(db, h));
   const amHost = isHost(ev, who.user?.id);
@@ -541,7 +544,7 @@ export function eventPage(d: EventPageData) {
   const open = ev.status !== "cancelled" && ev.status !== "done";
   const seeNames = amHost || ev.guestList === "all" || (ev.guestList === "guests" && !!g && ["yes", "maybe"].includes(g.status));
   const mapQ = place && (place.address ?? (place.hidden ? undefined : place.name));
-  const online = callView(ev, seesLink(ev, amHost || going || g?.status === "maybe"));
+  const online = callView(ev, seesLink(ev, amHost || isIn(ev, g)));
   const go = ev.place && !ev.placeTbd ? gettingThere(place, who.user) : undefined;
   const self = `/e/${ev.id}`;
 
@@ -552,17 +555,21 @@ export function eventPage(d: EventPageData) {
 ${ev.maxPlusOnes ? `<label>Bringing anyone?</label><select name="plusOnes">${Array.from({ length: ev.maxPlusOnes + 1 }, (_, i) => `<option value="${i}"${g?.plusOnes === i ? " selected" : ""}>${i ? `+${i}` : "Just me"}</option>`).join("")}</select>` : ""}
 ${ev.questions.map((q) => `<label>${esc(q.q)}${q.required ? "" : ` <span class="muted" style="font-weight:400">(optional)</span>`}</label><input name="q_${esc(q.id)}" maxlength="300" value="${esc(g?.answers[q.id])}">`).join("")}`;
   const choices = `<div class="choices">${[["yes", "👍", "Going"], ["maybe", "🤔", "Maybe"], ["no", "😢", "Can't go"]].map(([v, e, l]) => `<button name="answer" value="${v}" class="${g?.status === v ? "on" : ""}"><span class="e">${e}</span>${l}</button>`).join("")}</div>`;
+  const each = ev.tickets && money(ev.tickets.price, ev.tickets.currency);
+  const mine = paidSale(ev, g);
+  const payBox = g?.status === "unpaid" && each ? `<form method="post" action="${self}/pay" style="margin-top:12px"><button class="btn full">Pay ${esc(money(ev.tickets!.price * (1 + g.plusOnes), ev.tickets!.currency))}</button></form><p class="muted small" style="margin:8px 0 0">${g.holdUntil && +new Date(g.holdUntil) > Date.now() ? `Your spot is kept until ${esc(fmt(g.holdUntil, who.user?.tz ?? ev.tz))}. ` : ""}You pay on Stripe's page, and the money goes to ${esc(firstName(host))}.</p>` : "";
+  const ticketLine = each && !mine && !g?.comp ? `<p style="margin:6px 0 0"><b>${esc(each)}</b> <span class="muted">a ticket. Saying you're going takes you to the payment page.</span></p>` : "";
   let rsvp = "";
   if (!open) rsvp = `<div class="rsvp"><b>${ev.status === "cancelled" ? "This event was cancelled." : "This one already happened."}</b></div>`;
   else if (amHost) rsvp = `<div class="rsvp"><div class="status"><span class="pill">You're hosting</span><a href="#host">Host tools</a></div>${venuePending(ev) ? `<p class="small" style="margin:10px 0 0"><b>Book the venue first.</b> ${esc(venueBooking(ev)?.what ?? "")}. Invites and RSVPs open once it's marked booked.</p>` : ""}</div>`;
   else if (venuePending(ev) && !g) rsvp = `<div class="rsvp"><b>Not open yet.</b><p class="muted small" style="margin:6px 0 0">${esc(firstName(host))} is still booking the venue. Check back soon.</p></div>`;
   else if (g && g.status !== "pending" && g.status !== "expired")
-    rsvp = `<div class="rsvp"><div class="status"><span class="pill">${statusLabel[g.status]}${g.plusOnes && g.status === "yes" ? ` +${g.plusOnes}` : ""}</span>${going ? `<a href="${self}/ticket">Your ticket</a>` : ""}</div>
+    rsvp = `<div class="rsvp"><div class="status"><span class="pill">${statusLabel[g.status]}${g.plusOnes && g.status === "yes" ? ` +${g.plusOnes}` : ""}</span>${going ? `<a href="${self}/ticket">Your ticket</a>` : ""}</div>${mine ? `<p class="muted small" style="margin:8px 0 0">Paid ${esc(money(mine.amount, mine.currency))}.${going ? "" : ` Refunds are up to ${esc(firstName(host))}.`}</p>` : ""}${payBox}
 ${g.status === "declined" ? "" : `<details style="margin-top:12px"><summary>Change your RSVP</summary><form method="post" action="${self}/rsvp">${fields(false)}${choices}</form></details>`}</div>`;
   else if (!who.user && !g && ev.visibility === "invite") rsvp = `<div class="rsvp"><b>This one's invite-only.</b><p class="muted small" style="margin:6px 0 0">If you were invited, use the link your host sent you.</p></div>`;
   else if (who.user && !g && !canSelfJoin(db, ev, who.user)) rsvp = `<div class="rsvp"><b>This one's invite-only.</b></div>`;
   else
-    rsvp = `<div class="rsvp"><b>${g ? `${esc(firstName(host))} invited you. Are you in?` : "Are you in?"}</b>${ev.approval && (!g || g.source === "link") ? `<p class="muted small" style="margin:4px 0 0">The host approves each RSVP.</p>` : ""}
+    rsvp = `<div class="rsvp"><b>${g ? `${esc(firstName(host))} invited you. Are you in?` : "Are you in?"}</b>${ticketLine}${ev.approval && (!g || g.source === "link") ? `<p class="muted small" style="margin:4px 0 0">The host approves each RSVP.</p>` : ""}
 <form method="post" action="${self}/rsvp">${fields(!who.user && !g)}${choices}</form></div>`;
 
   // guest list
@@ -678,11 +685,12 @@ ${open ? `<h3 style="margin-top:22px">Send an update</h3><form method="post" act
 ${open && friends.length ? `<h3 style="margin-top:22px">Invite friends</h3><form method="post" action="${self}/invite"><div style="display:grid;gap:6px;margin:8px 0">${friends.map((f) => `<label style="margin:0;font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="f" value="${esc(f.id)}">${esc(f.name)} <span class="muted small">@${esc(f.username)}</span></label>`).join("")}</div><button class="btn sm">Invite</button><p class="hint">Their agents get the invite in their next briefing.</p></form>` : ""}
 ${open ? `<h3 style="margin-top:22px">Start a poll</h3><form method="post" action="${self}/poll"><input name="q" maxlength="140" placeholder="Pizza or tacos?" required><textarea name="options" placeholder="One option per line" required style="min-height:80px;margin-top:8px"></textarea><p class="row" style="margin-top:8px"><label style="margin:0;font-weight:500;display:flex;gap:8px;align-items:center"><input type="checkbox" name="multi" value="1">People can pick more than one</label><button class="btn sm">Start poll</button></p></form>` : ""}
 ${((b) => (b ? `<h3 style="margin-top:22px">Budget</h3><p class="muted small" style="margin:4px 0 0">Only hosts see this.</p>${b.lines.map((l) => `<p style="margin:6px 0 0"><b>${esc(l.for)}</b>: $${l.spent.toLocaleString("en-US")} of $${l.amount.toLocaleString("en-US")}${l.left < 0 ? `, $${(-l.left).toLocaleString("en-US")} over` : ""}</p>`).join("")}` : ""))(budgetView(ev))}
+${ev.tickets || ev.sales?.length ? ((t) => `<h3 style="margin-top:22px">Tickets</h3><p style="margin:4px 0 0"><b>${t.sold}</b> sold, <b>${esc(t.total)}</b>${t.unpaid ? `. ${t.unpaid} not paid yet` : ""}${t.refunded ? `. ${t.refunded} refunded` : ""}.</p><p class="muted small" style="margin:4px 0 0">Paid to ${amHost && ev.hostId === me.id ? "your" : `${esc(firstName(host))}'s`} Stripe account, less Stripe's fee.${t.stuck ? ` <b>${t.stuck} refund${t.stuck === 1 ? "" : "s"} waiting on Stripe</b>; check the balance there.` : ""}</p>`)(takings(ev)) : ""}
 <h3 style="margin-top:22px">Guest list</h3><div style="overflow-x:auto"><table><tr><th>Guest</th><th>RSVP</th><th></th></tr>${ev.invites
       .filter((i) => i.status !== "expired")
-      .map((i) => `<tr><td><b>${esc(guestName(db, i))}</b>${i.plusOnes ? ` +${i.plusOnes}` : ""}${i.contact ? `<br><span class="muted">${esc(i.contact)}</span>` : ""}${Object.entries(i.answers).map(([k, v]) => `<br><span class="muted">${esc(ev.questions.find((q) => q.id === k)?.q ?? "")}: ${esc(v)}</span>`).join("")}${i.note ? `<br><span class="muted">"${esc(i.note)}"</span>` : ""}</td><td>${esc(i.status)}${i.paidAt ? ", paid" : ""}${i.checkedInAt ? ", here" : ""}</td><td style="white-space:nowrap">${i.status === "waitlist" ? act(i.id, "going", "Let in") : ""}${act(i.id, "remove", "Remove")}</td></tr>`)
+      .map((i) => `<tr><td><b>${esc(guestName(db, i))}</b>${i.plusOnes ? ` +${i.plusOnes}` : ""}${i.contact ? `<br><span class="muted">${esc(i.contact)}</span>` : ""}${Object.entries(i.answers).map(([k, v]) => `<br><span class="muted">${esc(ev.questions.find((q) => q.id === k)?.q ?? "")}: ${esc(v)}</span>`).join("")}${i.note ? `<br><span class="muted">"${esc(i.note)}"</span>` : ""}</td><td>${esc(i.status === "unpaid" ? "not paid" : i.status)}${((s) => (s ? `, paid ${esc(money(s.amount, s.currency))}` : ""))(paidSale(ev, i))}${i.paidAt ? ", paid" : ""}${i.checkedInAt ? ", here" : ""}</td><td style="line-height:2.6">${i.status === "waitlist" || i.status === "unpaid" ? act(i.id, "going", ev.tickets ? "Let in free" : "Let in") : ""}${paidSale(ev, i) ? act(i.id, "refund", "Refund").replace("<form ", `<form data-confirm="Refund ${esc(guestName(db, i))}'s ticket? They lose their spot." `) : ""}${act(i.id, "remove", "Remove")}</td></tr>`)
       .join("") || `<tr><td colspan="3" class="muted">No one yet.</td></tr>`}</table></div>
-${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc(ev.title)}? Everyone gets told." style="margin-top:22px"><input name="note" maxlength="280" placeholder="Optional note to guests"><p style="margin-top:8px"><button class="btn sm alt">Cancel event</button></p></form>` : ""}
+${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc(ev.title)}? Everyone gets told${takings(ev).sold ? " and every ticket is refunded" : ""}." style="margin-top:22px"><input name="note" maxlength="280" placeholder="Optional note to guests"><p style="margin-top:8px"><button class="btn sm alt">Cancel event</button></p></form>` : ""}
 </div></section>`;
   }
 
@@ -690,7 +698,7 @@ ${open ? `<form method="post" action="${self}/cancel" data-confirm="Cancel ${esc
 
   const body = `<div class="ev"><aside class="poster">${poster}</aside><main class="evmain">
 <nav class="evnav">${me ? `<a href="/new">Host</a><a href="/me">Your Huddle</a>` : `<a href="/login">Sign in</a>`}</nav>
-<p class="kicker">${amHost ? "You're hosting" : ev.tagAlong ? `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "are" : "is"} going. Tag along if you're around` : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
+${ev.look?.words ? `<p style="font-family:Syne;font-weight:700;font-size:22px;line-height:1.25;margin:0 0 14px;white-space:pre-wrap;overflow-wrap:anywhere">${esc(ev.look.words)}</p>` : ""}<p class="kicker">${amHost ? "You're hosting" : ev.tagAlong ? `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "are" : "is"} going. Tag along if you're around` : `${esc(hosts.map(firstName).join(" & "))} ${hosts.length > 1 ? "invite" : "invites"} you`}</p>
 <h1>${esc(ev.title)}</h1>
 <div class="facts">
 <div class="fact"><b>${esc(timeRange(ev))} <span class="muted" style="font-weight:500">${esc(tzShort(ev))}</span></b>${ev.dateTbd ? "" : `<span data-local="${esc(ev.startsAt)}" data-tz="${esc(ev.tz)}" hidden></span>`}${isSettled(ev) && open ? `<a href="${self}.ics">Add to calendar</a>` : ev.dateTbd ? `<span>Vote below</span>` : ""}</div>
@@ -715,7 +723,7 @@ ${about}${polls}${guestsSec}${playlist}${chip}${bring}${wall}${photos}${hostSec}
 }
 
 export function ticketPage(db: DB, ev: EventRec, g: Invite, qr: string, me?: User) {
-  const t = THEME[ev.theme] ?? THEME.tomato;
+  const t = lookOf(ev);
   return layout({
     title: `Ticket: ${ev.title}`,
     me,
@@ -734,7 +742,7 @@ export function doorPage(db: DB, ev: EventRec, me: User, msg?: string) {
   return layout({
     title: `Check-in: ${ev.title}`,
     me,
-    theme: THEME[ev.theme],
+    theme: lookOf(ev),
     flash: msg ? { text: msg } : undefined,
     body: `<main class="center"><h1 style="font-size:40px">Check-in</h1><p class="muted">${esc(ev.title)}. ${here} of ${list.length} here. Scan a guest's ticket with your camera, or tap their name.</p>
 <div>${list.map((i) => `<form method="post" action="/e/${esc(ev.id)}/guest" style="display:flex;justify-content:space-between;align-items:center;padding:12px 0;border-top:1.5px solid var(--line)"><input type="hidden" name="g" value="${esc(i.id)}"><input type="hidden" name="back" value="door"><span><b>${esc(guestName(db, i))}</b>${i.plusOnes ? ` +${i.plusOnes}` : ""}</span><button class="btn sm${i.checkedInAt ? " alt" : ""}" name="a" value="${i.checkedInAt ? "uncheckin" : "checkin"}">${i.checkedInAt ? "Here, undo" : "Check in"}</button></form>`).join("") || `<p class="muted">No one's going yet.</p>`}</div>
@@ -750,7 +758,7 @@ const localInput = (iso: string | undefined, tz: string) => {
   return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
 };
 
-export function eventForm(me: User, ev?: Partial<EventRec>, opts: { action: string; error?: string; copy?: boolean } = { action: "/new" }) {
+export function eventForm(me: User, ev?: Partial<EventRec>, opts: { action: string; error?: string; copy?: boolean; premium?: boolean; payouts?: boolean; currency?: string } = { action: "/new" }) {
   const tz = ev?.tz ?? me.tz ?? "America/Los_Angeles";
   const theme = ev?.theme ?? "tomato";
   const editing = !!ev?.id && !opts.copy;
@@ -785,15 +793,19 @@ ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <label>+1s per guest</label><select name="maxPlusOnes" style="width:140px">${[0, 1, 2, 3, 4, 5].map((n) => `<option value="${n}"${(ev?.maxPlusOnes ?? 0) === n ? " selected" : ""}>${n ? n : "None"}</option>`).join("")}</select>
 <label>Questions for guests <span class="muted" style="font-weight:400">(one per line, end with * to require)</span></label><textarea name="questions" placeholder="Any food allergies?">${esc((ev?.questions ?? []).map((q) => q.q + (q.required ? "*" : "")).join("\n"))}</textarea>
 ${editing ? "" : `<label>Bring list <span class="muted" style="font-weight:400">(one per line)</span></label><textarea name="bring" placeholder="Chips\nIce">${esc((ev?.bring ?? []).map((b) => b.what).join("\n"))}</textarea>`}
+<fieldset style="border:0;padding:16px 18px;margin:22px 0 4px;background:var(--soft);border-radius:20px;min-width:0"><legend style="float:left;width:100%;padding:0;font-weight:700">Premium</legend><div style="clear:both">${opts.premium ? `
+<label>Ticket price${opts.payouts ? ` (${esc((opts.currency ?? "usd").toUpperCase())})` : ""} <span class="muted" style="font-weight:400">(optional: guests pay to say yes)</span></label>${opts.payouts ? `<input name="ticketPrice" type="number" min="0" max="2000" step="0.01" inputmode="decimal" value="${esc(ev?.tickets ? ev.tickets.price / 100 : "")}" placeholder="Free" style="width:140px">` : `<p class="muted small" style="margin:0"><a href="/me#payouts">Set up where the money goes</a> first.</p>`}
+<label>Your words on the invitation <span class="muted" style="font-weight:400">(optional)</span></label><textarea name="lookWords" maxlength="280" placeholder="Ten years of us. Wear something ridiculous." style="min-height:70px">${esc(ev?.look?.words)}</textarea>
+<label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="lookOn" value="1"${ev?.look?.color ? " checked" : ""}>Use my own colour <input type="color" name="lookColor" aria-label="Your colour" value="${esc(ev?.look?.color ?? "#1f6f54")}" style="width:56px;height:36px;padding:2px"></label>${editing ? "" : `<p class="hint">You can add your own image once the page is made.</p>`}` : `<p class="muted small" style="margin:6px 0 0">Sell tickets, make the invitation your own, and invite more than ${LIMITS.freeInvites} people. <a href="/premium">See Premium</a></p>`}</div></fieldset>
 <label>Chip in</label><div class="row" style="flex-wrap:nowrap"><input name="chipAmount" type="number" min="0" max="5000" step="1" placeholder="$ each" value="${esc(ev?.chipIn?.amount ?? "")}" style="width:120px"><input name="chipNote" maxlength="140" placeholder="For the lane and shoes" value="${esc(ev?.chipIn?.note)}" style="flex:1"></div>
-<div class="row" style="margin-top:8px;flex-wrap:nowrap"><input name="venmo" maxlength="40" placeholder="Venmo @" value="${esc(ev?.chipIn?.venmo)}"><input name="cashapp" maxlength="40" placeholder="Cash App $" value="${esc(ev?.chipIn?.cashapp)}"><input name="paypal" maxlength="40" placeholder="PayPal.me" value="${esc(ev?.chipIn?.paypal)}"></div>
+<div class="row" style="margin-top:8px;flex-wrap:nowrap"><input style="flex:1 1 0;min-width:0;padding-left:10px;padding-right:6px;font-size:16px" name="venmo" maxlength="40" placeholder="Venmo @" value="${esc(ev?.chipIn?.venmo)}"><input style="flex:1 1 0;min-width:0;padding-left:10px;padding-right:6px;font-size:16px" name="cashapp" maxlength="40" placeholder="Cash App $" value="${esc(ev?.chipIn?.cashapp)}"><input style="flex:1 1 0;min-width:0;padding-left:10px;padding-right:6px;font-size:16px" name="paypal" maxlength="40" placeholder="PayPal.me" value="${esc(ev?.chipIn?.paypal)}"></div>
 <label>Dress code</label><input name="dressCode" maxlength="80" value="${esc(ev?.dressCode)}">
 <label>Playlist vibe <span class="muted" style="font-weight:400">(optional: guests add songs that fit)</span></label><input name="music" maxlength="80" value="${esc(ev?.music)}" placeholder="classical, 90s hip hop, feel-good pop">
 <label>Playlist link</label><input name="playlist" maxlength="300" value="${esc(ev?.links?.playlist)}" placeholder="https://open.spotify.com/…">
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="bookVenue" value="1"${ev?.bookVenue ? " checked" : ""}>The venue has to be booked first (invites wait until it is)</label>
 <label style="font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="luckyCohost" value="1"${ev?.luckyCohost ? " checked" : ""}>Lucky co-host: the day before, draw someone going to co-host the night</label>
 <p style="margin-top:24px"><button class="btn full">${editing ? "Save" : "Make the page"}</button></p></form>
-${editing ? `<form method="post" action="/e/${esc(ev!.id)}/poster" enctype="multipart/form-data" data-upload style="margin-top:28px"><label>Poster image <span class="muted" style="font-weight:400">(optional, replaces the colour)</span></label><div class="row" style="flex-wrap:nowrap"><input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload</button></div></form>${ev?.posterId ? `<form method="post" action="/e/${esc(ev.id)}/poster"><input type="hidden" name="remove" value="1"><p style="margin-top:8px"><button class="btn sm alt">Use the colour instead</button></p></form>` : ""}` : ""}
+${editing ? `${opts.premium ? `<form method="post" action="/e/${esc(ev!.id)}/poster" enctype="multipart/form-data" data-upload style="margin-top:28px"><label>Your own image <span class="muted" style="font-weight:400">(optional, replaces the colour)</span></label><div class="row" style="flex-wrap:nowrap"><input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload</button></div></form>` : ""}${ev?.posterId ? `<form method="post" action="/e/${esc(ev.id)}/poster"><input type="hidden" name="remove" value="1"><p style="margin-top:8px"><button class="btn sm alt">Use the colour instead</button></p></form>` : ""}` : ""}
 </main>`,
   });
 }
@@ -814,6 +826,33 @@ function callAccounts(list: CallAccount[]) {
 ${list.map((a) => `<div class="row" style="justify-content:space-between;flex-wrap:nowrap;align-items:center;margin-top:12px"><span style="flex:1;min-width:0"><b>${esc(a.label)}</b><br><span class="muted">${a.connected ? `Connected${a.email ? ` as ${esc(a.email)}` : ""}. Huddle makes ${esc(a.makes)}.` : `Huddle can make ${esc(a.makes)}.`}</span></span>${a.connected ? `<form method="post" action="/me/disconnect/${esc(a.provider)}" data-confirm="Disconnect ${esc(a.label)}? Links Huddle already made keep working." style="flex-shrink:0"><button class="btn sm alt">Disconnect</button></form>` : `<a class="btn sm" style="flex-shrink:0" href="/me/connect/${esc(a.provider)}">Connect ${esc(a.label)}</a>`}</div>`).join("")}</section>`;
 }
 
+/** Premium, and (once they have it) where their ticket money goes. */
+function premiumSection(db: DB, me: User, selling: boolean) {
+  const has = isPremium(db, me);
+  const p = me.payouts;
+  return `<section class="sec" id="premium"><h2>Premium</h2>${has ? `<p class="muted">You have it: tickets, your own invitations and no limit on invites.</p><p><a class="btn sm alt" href="/premium">Your plan</a></p>` : `<p class="muted">Sell tickets, make your own invitations, and invite more than ${LIMITS.freeInvites} people.</p><p><a class="btn sm" href="/premium">See Premium</a></p>`}</section>
+${(has || p) && selling ? `<section class="sec" id="payouts"><h2>Ticket money</h2>${p?.ready ? `<p class="muted">You're set. Ticket money goes straight to your own Stripe account, and Stripe pays it out to your bank.</p><p><a class="btn sm alt" href="https://dashboard.stripe.com/" target="_blank" rel="noopener">Open Stripe</a></p>` : `<p class="muted">${p ? "Stripe still needs a few details from you." : "To sell tickets, set up a Stripe account for the money to go to. You give your bank details to Stripe, never to Huddle."}</p><form method="post" action="/me/payouts">${p ? "" : `<label>Where's your bank?</label><select name="country" style="width:auto">${Object.entries(COUNTRIES).map(([k, v]) => `<option value="${k}"${countryOf(me.tz) === k ? " selected" : ""}>${v}</option>`).join("")}</select>`}<p style="margin-top:12px"><button class="btn sm">${p ? "Finish setting up" : "Set up with Stripe"}</button></p></form>`}</section>` : ""}`;
+}
+
+export function premiumPage(db: DB, me: User | undefined, sale: { price: string; feePercent: number } | undefined, flash?: { text: string; bad?: boolean }) {
+  const has = !!me && isPremium(db, me);
+  const sub = me && sameperson(db, me).find(hasSub)?.premium;
+  const what: Array<[string, string]> = [
+    ["Sell tickets", `Guests pay when they say yes, and the money goes straight to your own Stripe account.${sale?.feePercent ? ` Huddle keeps ${sale.feePercent}%, plus Stripe's card fee.` : " Huddle takes no cut; Stripe charges its card fee."}`],
+    ["Make the invitation yours", "Your own image, your own colour and your own words, on the page and in what their agent tells them."],
+    ["Invite everyone", `Free plans go out to ${LIMITS.freeInvites} people. Premium has no limit.`],
+  ];
+  return layout({
+    title: "Huddle Premium",
+    me,
+    flash,
+    body: `<main class="center" style="max-width:560px"><h1 style="font-size:44px">Huddle Premium</h1>
+${has ? `<p style="font-size:19px;margin-top:10px">You have Premium${sub?.endsAt ? ` until ${esc(fmt(sub.endsAt, me!.tz ?? "UTC"))}` : ""}.</p>${sub?.status === "past_due" ? `<div class="flash bad">Your last payment didn't go through. Update your card to keep Premium.</div>` : ""}` : `<p style="font-size:19px;margin-top:10px">For when it's more than a few friends.</p>`}
+${what.map(([h, t]) => `<section class="sec"><h2 style="font-size:26px">${esc(h)}</h2><p class="muted">${esc(t)}</p></section>`).join("")}
+<section class="sec">${has ? (sub && sale ? `<form method="post" action="/premium/manage"><button class="btn full alt">Card, receipts or cancel</button></form>` : `<p class="muted">It's on your account already, nothing to pay.</p>`) : !sale ? `<p class="muted">Premium isn't on sale yet.</p>` : me ? `<form method="post" action="/premium"><button class="btn full">Get Premium, ${esc(sale.price)} a month</button></form><p class="muted small" style="margin-top:10px">You pay on Stripe's page. Cancel any time; plans you've already sent keep working.</p>` : `<p style="font-size:19px"><b>${esc(sale.price)}</b> a month</p><a class="btn full" href="/login">Sign in to get it</a>`}</section></main>`,
+  });
+}
+
 /** The person's accounts: switch, add, link one they already have, or take one out. */
 function accountsSection(db: DB, me: User, joinable?: User) {
   const all = linked(db, me);
@@ -826,13 +865,13 @@ ${all.map((u) => `<div class="row" style="justify-content:space-between;margin-t
 ${room.length ? `<details style="margin-top:14px"><summary style="cursor:pointer">Add an account</summary><form method="post" action="/me/accounts/add" style="margin-top:10px"><label>Kind<select name="kind">${room.map((k) => `<option value="${k}">${k === "work" ? "Work" : "Personal"}</option>`).join("")}</select></label><label>Name<input name="name" maxlength="60" value="${esc(me.name)}"></label><label>Username<input name="username" maxlength="20" placeholder="optional"></label><p style="margin-top:12px"><button class="btn sm">Add account</button></p></form><p class="hint">Already have another one? Open its sign-in link in this browser and you can link it here.</p></details>` : ""}</section>`;
 }
 
-export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[]; owner?: boolean; joinable?: User }) {
+export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?: string; title: string; eventId?: string }>; events: EventRec[]; open: EventRec[]; newKey?: { mcpUrl: string; scriptUrl: string }; calls?: CallAccount[]; owner?: boolean; joinable?: User; selling?: boolean }) {
   const { db, me, url } = d;
   const friends = friendIds(db, me.id).map((f) => userById(db, f)).sort((a, b) => a.name.localeCompare(b.name));
   const card = (ev: EventRec) => {
-    const t = THEME[ev.theme] ?? THEME.tomato;
+    const t = lookOf(ev);
     const g = guestOf(ev, me.id);
-    const status = isHost(ev, me.id) ? "Hosting" : g ? ({ yes: "Going", maybe: "Maybe", pending: "Invited", waitlist: "Waitlist", requested: "Requested", no: "Not going" } as Record<string, string>)[g.status] ?? g.status : "Open to friends";
+    const status = isHost(ev, me.id) ? "Hosting" : g ? ({ yes: "Going", maybe: "Maybe", pending: "Invited", waitlist: "Waitlist", requested: "Requested", no: "Not going", unpaid: "Ticket not paid" } as Record<string, string>)[g.status] ?? g.status : "Open to friends";
     return `<a class="evcard" href="${g ? `/i/${esc(g.token)}` : `/e/${esc(ev.id)}`}"><span class="sq" style="background:${t.bg};color:${t.fg}">${ev.posterId ? `<img src="/b/${esc(ev.posterId)}" alt="">` : esc(ev.emoji ?? "✨")}</span><span><b>${esc(ev.title)}</b><span>${esc(ev.dateTbd ? "Date TBD" : fmt(ev.startsAt, ev.tz))}<br>${status}</span></span></a>`;
   };
   return layout({
@@ -851,6 +890,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
 ${me.listening ? `<section class="sec"><h2>Notifications</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks aren't arriving.</b> Ask your agent to turn Huddle notifications on again. " : listenState(me) === "starting" ? "<b>Starting:</b> this is on for real once a few checks come in on their own. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Notifications</h2>${me.listenYes ? `<p class="muted">You said yes. ${esc(me.agent.name)} starts it the next time you talk to it: say "turn on Huddle notifications".</p>` : `<p class="muted">Your agent checks Huddle every couple of minutes and messages you only when there's news.</p><form method="post" action="/me/listening/on"><button class="btn sm">Turn on notifications</button></form>`}</section>`}
+${premiumSection(db, me, !!d.selling)}
 ${accountsSection(db, me, d.joinable)}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 ${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}
@@ -901,6 +941,7 @@ export function profileForm(me: User, error?: string, admin?: User) {
     me: admin ?? me,
     body: `<main class="center" style="max-width:560px"><h1 style="font-size:44px;overflow-wrap:anywhere">${admin ? `Edit @${esc(me.username)}` : "Your profile"}</h1><p class="muted">${admin ? `Changes show on ${esc(firstName(me))}'s profile right away. <a href="/admin">All accounts</a>` : "Your agent fills most of this in. Fix anything it got wrong."}</p>
 ${error ? `<div class="flash bad">${esc(error)}</div>` : ""}
+${admin ? `<form method="post" action="/admin/${esc(me.id)}/premium" class="row" style="margin-top:14px"><span><b>Premium:</b> ${hasSub(me) ? "paying" : me.premium?.granted ? "given by you" : "no"}</span><button class="btn sm alt" name="on" value="${me.premium?.granted ? "0" : "1"}">${me.premium?.granted ? "Take it back" : "Give Premium"}</button></form>` : ""}
 ${admin ? "" : `<form method="post" action="/me/photo" enctype="multipart/form-data" data-upload style="margin-top:12px"><div class="row" style="flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<input type="file" name="file" accept="image/*" required style="flex:1;min-width:0"><button class="btn sm">Upload photo</button></div></form>`}
 <form method="post" action="${admin ? `/admin/${esc(me.id)}` : "/me/profile"}">
 ${admin ? `<label>Time zone</label><input name="tzName" maxlength="40" value="${esc(me.tz)}" placeholder="Australia/Adelaide">` : ""}
@@ -949,6 +990,7 @@ export function adminPage(db: DB, me: User) {
     ["Friends", friendIds(db, u.id).map((f) => `@${userById(db, f).username}`).join(", ") || "none"],
     ["Hosting", db.events.filter((e) => isHost(e, u.id)).map((e) => `${e.title} (${e.status})`).join(", ") || "nothing"],
     ["Invited to", db.events.filter((e) => guestOf(e, u.id)).map((e) => `${e.title} (${guestOf(e, u.id)!.status})`).join(", ") || "nothing"],
+    ["Premium", LIMITS.owners.includes(u.id) ? "owner" : hasSub(u) ? `paying (${u.premium!.status})` : u.premium?.granted ? "given by you" : "no"], ["Ticket money", u.payouts && (u.payouts.ready ? "Stripe ready" : "Stripe not finished")],
     ["Account", kindOf(u)], ["Same person", linked(db, u).slice(1).map((x) => `@${x.username}`).join(", ")],
     ["Bio", u.bio], ["Pronouns", u.pronouns], ["Work", u.job], ["Area", u.homeArea], ["Time zone", u.tz], ["Birthday", birthdayLabel(u.birthday)],
     ["Interests", u.interests.join(", ")], ["Favourite spots", u.spots.join(", ")], ["Food", u.food], ["Usually free", u.availability],

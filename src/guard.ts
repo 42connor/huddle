@@ -35,15 +35,23 @@ export const LIMITS = {
   /** Songs one person can add to one event's playlist, and songs on it in all. */
   songsPerPerson: 10,
   songsPerEvent: 150,
-  /** Huddle's own host, so its links are allowed. */
+  /** Most people a free account can invite to one plan (Premium has no limit). */
+  freeInvites: 7,
+  /** Account ids of Huddle's owners, who always have Premium. */
+  owners: [] as string[],
+  /** Huddle's own host, so its links are allowed, and its address without a trailing slash. */
   selfHost: "",
+  site: "",
 };
 
 export function configure(env: Record<string, unknown>, publicUrl?: string) {
   LIMITS.friendCap = num(env.FRIEND_CAP, LIMITS.friendCap);
   LIMITS.joinCooldownHours = num(env.JOIN_COOLDOWN_HOURS, LIMITS.joinCooldownHours);
   LIMITS.codeUses = num(env.CODE_USES, LIMITS.codeUses);
+  LIMITS.freeInvites = num(env.FREE_INVITES, LIMITS.freeInvites);
+  LIMITS.owners = String(env.OWNER_IDS ?? "").split(",").map((x) => x.trim()).filter(Boolean);
   if (publicUrl) {
+    LIMITS.site = publicUrl.replace(/\/+$/, "");
     try {
       LIMITS.selfHost = new URL(publicUrl).host;
     } catch {

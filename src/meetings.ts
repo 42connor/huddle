@@ -318,7 +318,7 @@ export function makeMeetings(cfg: MeetingConfig, store: Store) {
           if (ev.status !== "draft") {
             const host = userById(db, ev.hostId);
             const label = job.provider === "zoom" ? "Zoom" : "Google Meet";
-            notifyGuests(db, ev, host, "call", { title: `${ev.title}: join link`, text: `${label}: ${joinUrl}`, say: `The ${label} link for ${ev.title} is in: ${joinUrl}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ["yes", "maybe"] });
+            notifyGuests(db, ev, host, "call", { title: `${ev.title}: join link`, text: `${label}: ${joinUrl}`, say: `The ${label} link for ${ev.title} is in: ${joinUrl}${ev.call.how ? ` (${ev.call.how})` : ""}.`, who: ev.tickets ? ["yes"] : ["yes", "maybe"] });
           }
           ev.updatedAt = iso();
         });

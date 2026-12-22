@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { makeApp } from "./app.js";
 import { makeRenderer } from "./render.js";
 import { meetingConfig, type MeetingConfig } from "./meetings.js";
+import { stripeConfig, type StripeConfig } from "./stripe.js";
 import type { Store } from "./store.js";
 
 const require = createRequire(import.meta.url);
@@ -29,8 +30,8 @@ export function lanUrl(port: number) {
 
 const MAX = 7 * 1024 * 1024;
 
-export function startNode(store: Store, opts: { port: number; host?: string; publicUrl?: string; meetings?: MeetingConfig }) {
-  const app = makeApp({ store, png: nodePng, publicUrl: opts.publicUrl, limits: process.env, meetings: opts.meetings ?? meetingConfig(process.env) });
+export function startNode(store: Store, opts: { port: number; host?: string; publicUrl?: string; meetings?: MeetingConfig; stripe?: StripeConfig }) {
+  const app = makeApp({ store, png: nodePng, publicUrl: opts.publicUrl, limits: process.env, meetings: opts.meetings ?? meetingConfig(process.env), stripe: opts.stripe ?? stripeConfig(process.env) });
   const http = createServer(async (req, res) => {
     try {
       const chunks: Buffer[] = [];

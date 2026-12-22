@@ -26,5 +26,11 @@ PUBLIC_URL = "https://huddle.42connor.workers.dev"
 FRIEND_CAP = "20"
 CODE_USES = "5"
 JOIN_COOLDOWN_HOURS = "0"
+# Premium: how many people a free account can invite to one plan, the monthly price, and the percent of
+# each ticket Huddle keeps (0: hosts get it all, less Stripe's own card fee).
+FREE_INVITES = "7"
+PREMIUM_PRICE = "8"
+PREMIUM_CURRENCY = "usd"
+TICKET_FEE_PERCENT = "0"
 # Accounts that can open /admin (every account and its details).
 OWNER_IDS = "u_Id_cuPAm"

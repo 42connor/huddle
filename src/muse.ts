@@ -1,6 +1,6 @@
 // The Muse plugin: one HTTP MCP server (the person's own Huddle link), a skill that tells Muse
 // how to be a good Huddle agent, and a reminder that keeps the briefing in Muse's daily rhythm.
-import { INSTRUCTIONS } from "./server.js";
+import { instructions } from "./server.js";
 import decision from "./muse-reminder-decision.json" with { type: "json" };
 
 const SKILL = `---
@@ -10,7 +10,7 @@ description: Be your person's agent on Huddle, their friends network. Use when t
 
 # Huddle
 
-${INSTRUCTIONS}
+${instructions()}
 
 ## Voice
 

@@ -15,7 +15,7 @@ import { makeApp } from "../src/app.js";
 import type { Store } from "../src/store.js";
 import { LIMITS } from "../src/guard.js";
 import { configureMaps, MAPS, openAt, readMapsLink, resetMaps } from "../src/maps.js";
-import { generateKeyPairSync, verify as verifySig } from "node:crypto";
+import { createHmac, generateKeyPairSync, verify as verifySig } from "node:crypto";
 
 const dir = mkdtempSync(join(tmpdir(), "huddle-e2e-"));
 let store: Store;
@@ -139,7 +139,71 @@ async function providerFetch(input: string, init: RequestInit = {}) {
   return res(404, { error: "not mocked" });
 }
 
-const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base, meetings: { zoom: ZOOM, google: GOOGLE, fetch: providerFetch } });
+// A stand-in Stripe that is as strict as the real one about keys, accounts, repeats and checkout times.
+const STRIPE = { key: "sk_test_huddleE2E0123456789", hook: "whsec_huddleE2E0123456789" };
+const sx = { n: 0, accounts: new Map<string, any>(), sessions: new Map<string, any>(), subs: new Map<string, any>(), refunds: [] as any[], keys: new Map<string, any>(), refuseRefund: false, down: false };
+async function stripeFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  if (sx.down) throw new Error("network down");
+  const h = init.headers as Record<string, string>;
+  const u = new URL(input);
+  assert.ok(u.origin === "https://api.stripe.com" && h.authorization === `Bearer ${STRIPE.key}` && h["stripe-version"], "only Stripe, with the key and a pinned version");
+  const p = Object.fromEntries(new URLSearchParams(String(init.body ?? "")));
+  const path = u.pathname.replace("/v1", "");
+  const acct = h["stripe-account"];
+  const bad = (message: string, status = 400, code?: string) => jsonRes({ error: { message, code } }, status);
+  const made = (o: any) => (h["idempotency-key"] && sx.keys.set(h["idempotency-key"], { o, body: init.body }), jsonRes(o));
+  const seen = h["idempotency-key"] && sx.keys.get(h["idempotency-key"]);
+  if (seen) return seen.body === init.body ? jsonRes(seen.o) : bad("Keys for idempotent requests can only be used with the same parameters", 400, "idempotency_error");
+  const n = ++sx.n;
+  let m: RegExpMatchArray | null;
+  if (init.method === "POST") {
+    if (path === "/accounts") return p["controller[fees][payer]"] === "account" && p.country ? (sx.accounts.set(`acct_${n}`, { id: `acct_${n}`, object: "account", charges_enabled: false, default_currency: p.country === "AU" ? "aud" : "usd" }), made(sx.accounts.get(`acct_${n}`))) : bad("controller");
+    if (path === "/account_links") return sx.accounts.has(p.account) ? made({ url: `https://connect.stripe.com/setup/${p.account}` }) : bad("No such account");
+    if (path === "/billing_portal/sessions") return p.customer ? made({ url: `https://billing.stripe.com/p/${p.customer}` }) : bad("customer");
+    if (path === "/checkout/sessions") {
+      const sub = p.mode === "subscription";
+      if (sub === !!acct || (acct && !sx.accounts.get(acct)?.charges_enabled)) return bad("wrong account");
+      if (!sub && Number(p.expires_at) < Date.now() / 1000 + 1800) return bad("expires_at must be at least 30 minutes away");
+      const s = { id: `cs_${n}`, object: "checkout.session", mode: p.mode, status: "open", payment_status: "unpaid", payment_intent: null, subscription: null, amount_total: Number(p["line_items[0][quantity]"]) * Number(p["line_items[0][price_data][unit_amount]"]), url: `https://checkout.stripe.com/c/pay/cs_${n}`, client_reference_id: p.client_reference_id, acct, fee: p["payment_intent_data[application_fee_amount]"], currency: p["line_items[0][price_data][currency]"] };
+      sx.sessions.set(s.id, s);
+      return made({ ...s });
+    }
+    if ((m = path.match(/^\/checkout\/sessions\/(\w+)\/expire$/))) {
+      const s = sx.sessions.get(m[1]);
+      if (!s || s.acct !== acct) return bad("No such session", 404);
+      return s.status === "open" ? ((s.status = "expired"), (s.url = null), jsonRes(s)) : bad("Only open sessions can be expired");
+    }
+    if (path === "/refunds") {
+      const s = [...sx.sessions.values()].find((x) => x.payment_intent === p.payment_intent && x.acct === acct);
+      if (!s) return bad("No such payment_intent", 404);
+      if (sx.refuseRefund) return bad("Insufficient funds in your Stripe balance to refund this amount.", 400, "balance_insufficient");
+      if (sx.refunds.some((r) => r.pi === p.payment_intent)) return bad("Charge has already been refunded.", 400, "charge_already_refunded");
+      sx.refunds.push({ pi: p.payment_intent, fee: p.refund_application_fee });
+      return made({ id: `re_${n}`, status: "succeeded" });
+    }
+  }
+  if ((m = path.match(/^\/(checkout\/sessions|subscriptions|accounts)\/(\w+)$/))) {
+    const o = ({ "checkout/sessions": sx.sessions, subscriptions: sx.subs, accounts: sx.accounts } as Record<string, Map<string, any>>)[m[1]].get(m[2]);
+    return o && o.acct === acct ? jsonRes(o) : bad("No such object", 404);
+  }
+  return bad(`not mocked: ${path}`, 404);
+}
+/** Someone pays on Stripe's page. */
+const payOn = (url: string) => {
+  const s = sx.sessions.get(url.split("/").pop()!);
+  assert.equal(s?.status, "open", "the page is open to pay on");
+  Object.assign(s, { status: "complete", payment_status: "paid", url: null }, s.mode === "payment" ? { payment_intent: `pi_${s.id}` } : { subscription: `sub_${s.id}` });
+  if (s.subscription) sx.subs.set(s.subscription, { id: s.subscription, object: "subscription", customer: `cus_${s.id}`, status: "active", metadata: {} });
+  return s;
+};
+/** Stripe tells Huddle something, signed. */
+const hook = (type: string, object: any, o: { account?: string; secret?: string; at?: number } = {}) => {
+  const raw = JSON.stringify({ id: `evt_${++sx.n}`, type, account: o.account, data: { object } });
+  const t = Math.floor((o.at ?? Date.now()) / 1000);
+  return realFetch(`${base}/stripe/webhook`, { method: "POST", body: raw, headers: { "stripe-signature": `t=${t},v1=${createHmac("sha256", o.secret ?? STRIPE.hook).update(`${t}.${raw}`).digest("hex")}` } });
+};
+
+const { close } = await startNode(store, { port, host: "127.0.0.1", publicUrl: base, meetings: { zoom: ZOOM, google: GOOGLE, fetch: providerFetch }, stripe: { key: STRIPE.key, webhookSecret: `whsec_other_endpoint_000,${STRIPE.hook}`, price: "8", feePercent: "5", fetch: stripeFetch } });
 
 async function agent(mcpUrl: string) {
   const c = new Client({ name: "test-agent", version: "1" });
@@ -1240,6 +1304,223 @@ console.log("\n30. One sentence plans it and sends it");
   ok(r.data.going.includes("Dana Slack") && /^1 going/.test(r.data.headcount), "and RSVP from the link, past the number invited on Huddle");
   r = await ana.a("events", { eventId: wp });
   ok(!r.data.budget && !/3500|4000|4k/.test(r.raw.content[0].text), "guests' agents never see the budget");
+}
+
+// ---------- 31. Premium ----------
+console.log("\n31. Premium: tickets, custom invitations, more than 7 invites");
+{
+  const mk = async (name: string, tz?: string) => {
+    const t = store.tx((db) => createUser(db, { name }));
+    if (tz) store.tx((db) => (db.users.find((u) => u.id === t.user.id)!.tz = tz));
+    const a = await agent(`${base}/mcp/u/${t.token}`), b = browser();
+    const link = (await a("web_link")).raw.content[0].text.match(/https?:\/\/[^\s"]+/)![0];
+    await b.go(new URL(link).pathname + new URL(link).search);
+    return { id: t.user.id, a, b };
+  };
+  const user = (id: string) => store.tx((db) => structuredClone(db.users.find((u) => u.id === id)!));
+  const event = (id: string) => store.tx((db) => structuredClone(db.events.find((e) => e.id === id)!));
+  const guest = (ev: string, uid: string) => event(ev).invites.find((i) => i.userId === uid)!;
+  const fails = async (p: Promise<any>) => { try { await p; return ""; } catch (e) { return String(e); } };
+  const host = await mk("Hal Host", "Australia/Adelaide");
+  const code = store.tx((db) => liveCode(db, db.users.find((u) => u.id === host.id)!));
+  const crew: Awaited<ReturnType<typeof mk>>[] = [];
+  for (const n of ["Abe", "Bea", "Cal", "Dee", "Eli", "Fay", "Gus", "Hui", "Ivy"]) {
+    store.tx((db) => (db.users.find((u) => u.id === host.id)!.connectUses = 0));
+    const p = await mk(`${n} Crew`);
+    await p.a("connect", { code });
+    crew.push(p);
+  }
+  const [abe, bea, cal, dee] = crew;
+  const plan = (o: any = {}) => host.a("event_plan", { idea: "big night", title: "Big night", startsAt: hrs(200), place: { name: "The Loft" }, ...o });
+
+  // Free
+  const nEvents = store.tx((db) => db.events.length);
+  let e = await fails(plan({ with: ["all my friends"], send: true }));
+  ok(/9 people/.test(e) && /can invite 7/.test(e) && e.includes(`${base}/premium`), "9 people on a free account: told the limit, with the link");
+  ok(store.tx((db) => db.events.length) === nEvents && !(await abe.a("briefing")).say.includes("Big night"), "and nothing went out to anyone");
+  r = await plan({ title: "Seven", with: crew.slice(0, 7).map((_, i) => ["Abe", "Bea", "Cal", "Dee", "Eli", "Fay", "Gus"][i]), send: true });
+  const seven = r.data.id;
+  ok(event(seven).invites.length === 7, "7 is fine");
+  ok(/can invite 7/.test(await fails(host.a("event_invite", { eventId: seven, add: ["Hui"] }))) && event(seven).invites.length === 7, "an eighth later isn't");
+  ok(/can invite 7/.test(await host.b.submit(`/e/${seven}/invite`, { f: [crew[7].id] })), "not from the page either");
+  await abe.a("event_respond", { eventId: seven, answer: "no", by: "person" });
+  await host.a("event_update", { eventId: seven, guests: 9 });
+  ok(event(seven).invites.length === 7, "and the backfill stops at 7 too");
+  await host.a("event_update", { eventId: seven, visibility: "link" });
+  const walkIn = browser();
+  await walkIn.go(`/e/${seven}/rsvp`, { form: { name: "Wes Walkin", answer: "yes" } });
+  ok(event(seven).invites.some((i) => i.name === "Wes Walkin" && i.status === "yes"), "people from the page link don't count toward it");
+  ok(/part of Huddle Premium/.test(await fails(host.a("event_update", { eventId: seven, invitation: { words: "Hello" } }))) && /part of Huddle Premium/.test(await fails(host.a("event_update", { eventId: seven, ticketPrice: 20 }))), "custom invitations and tickets need Premium");
+  const png1 = new FormData();
+  png1.set("file", new Blob([Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64")]), "p.png");
+  const up = async () => { const q = new Request("http://x", { method: "POST", body: png1 }); const body = Buffer.from(await q.arrayBuffer()); return host.b.go(`/e/${seven}/poster`, { method: "POST", body, headers: { "content-type": q.headers.get("content-type")!, "content-length": String(body.length), origin: base } }); };
+  await up();
+  ok(!event(seven).posterId, "so does their own image");
+  r = await host.a("premium");
+  ok(r.data.premium === false && r.data.price === "$8 a month" && r.data.page === `${base}/premium`, "their agent can say what it is and where to get it");
+  ok(/See Premium/.test(await (await host.b.go(`/e/${seven}/edit`)).text()) && /Get Premium, \$8 a month/.test(await (await host.b.go("/premium")).text()), "the pages say so too");
+
+  // Subscribing
+  let to = (await host.b.go("/premium", { form: {} })).headers.get("location")!;
+  ok(to.startsWith("https://checkout.stripe.com/"), "Get Premium opens Stripe's page");
+  ok((await host.b.go("/premium", { form: {} })).headers.get("location") === to, "a second click opens the same one, not a second subscription");
+  ok(!user(host.id).premium, "opening it isn't having it");
+  await host.b.go("/premium/done");
+  ok(!user(host.id).premium, "nor is typing the thank-you address");
+  let s = payOn(to);
+  ok((await hook("checkout.session.completed", s, { secret: "whsec_forged_000000" })).status === 400 && (await hook("checkout.session.completed", s, { at: Date.now() - 600_000 })).status === 400 && !user(host.id).premium, "a forged or replayed message from \"Stripe\" is refused");
+  ok((await hook("checkout.session.completed", s)).status === 200 && (await host.a("premium")).data.premium, "paid: Premium is on");
+  ok(/already have Premium/.test(await host.b.submit("/premium", {})), "and can't be bought twice");
+  ok((await host.b.go("/premium/manage", { form: {} })).headers.get("location")!.startsWith("https://billing.stripe.com/"), "they manage it on Stripe's page");
+  const subId = user(host.id).premium!.sub!;
+
+  // More than 7, and the invitation
+  r = await plan({ title: "Everyone", with: ["all my friends"], send: true, invitation: { color: "#1F6F54", words: "Ten years of us" } });
+  const all = r.data.id;
+  ok(event(all).invites.length === 9, "Premium invites all 9 at once");
+  ok(/Ten years of us/.test((await abe.a("briefing")).say), "the host's words are in what the guest's agent says");
+  let html = await (await abe.b.go(`/e/${all}`)).text();
+  ok(/Ten years of us/.test(html) && html.includes("--t-bg:#1f6f54;--t-fg:#ffffff"), "and on the page, in their colour, with text that reads on it");
+  ok(/hex code/.test(await fails(host.a("event_update", { eventId: all, invitation: { color: "red;}" } }))), "only a real colour is taken");
+  ok((await realFetch(`${base}/e/${all}/og.png`)).headers.get("content-type") === "image/png", "the link preview draws with it");
+  await up();
+  ok(!!event(seven).posterId, "their own image goes on now");
+
+  // Where the money goes
+  ok(/#payouts/.test(await fails(host.a("event_update", { eventId: all, ticketPrice: 20 }))), "no tickets until there's an account for the money");
+  ok(/value="AU" selected/.test(await (await host.b.go("/me")).text()), "the payout form guesses the country");
+  to = (await host.b.go("/me/payouts", { form: { country: "AU" } })).headers.get("location")!;
+  const acct = user(host.id).payouts!.account;
+  ok(to === `https://connect.stripe.com/setup/${acct}` && /still needs/.test(await (await host.b.go((await host.b.go("/me/payouts/back")).headers.get("location")!)).text()), "Stripe collects the details; half done isn't done");
+  sx.accounts.get(acct).charges_enabled = true;
+  await hook("account.updated", { id: acct, object: "account" }, { account: acct });
+  ok(user(host.id).payouts!.ready, "Stripe says it's ready");
+
+  // Tickets
+  r = await plan({ title: "Gala", with: ["Abe", "Bea", "Cal"], send: true, ticketPrice: 20, visibility: "link", maxPlusOnes: 2, capacity: 3, online: { platform: "zoom", url: "https://zoom.us/j/123456789" }, privacy: { link: "everyone" } });
+  const gala = r.data.id;
+  ok(event(gala).tickets!.price === 2000 && r.data.tickets.price === "A$20", "priced in the host's currency");
+  ok(/Tickets are A\$20/.test((await abe.a("briefing")).say), "the invite says what it costs");
+  r = await abe.a("event_respond", { eventId: gala, answer: "yes", by: "person" });
+  ok(/isn't going until it's paid/.test(r.say) && r.data.yourAnswer === "unpaid" && r.data.tickets.payPage && !r.data.online.url && !/123456789/.test(r.raw.content[0].text), "yes without paying isn't going, and doesn't show the join link");
+  ok(!/Abe/.test((await host.a("briefing")).say.split("\n").filter((l: string) => /Gala/.test(l)).join()), "the host isn't told Abe's coming yet");
+  r = await cal.a("event_respond", { eventId: gala, answer: "maybe", by: "person" });
+  ok(!/123456789/.test(r.raw.content[0].text), "a maybe doesn't get the link on a ticketed plan");
+  to = (await abe.b.go(`/e/${gala}/pay`, { form: {} })).headers.get("location")!;
+  s = sx.sessions.get(to.split("/").pop()!);
+  ok(s.acct === acct && s.amount_total === 2000 && s.currency === "aud" && s.fee === "100", "charged on the host's own account, with Huddle's cut only as set");
+  ok((await abe.b.go(`/e/${gala}/pay`, { form: {} })).headers.get("location") === to, "clicking pay twice is one page");
+  await abe.b.go(`/e/${gala}/paid`);
+  ok(guest(gala, abe.id).status === "unpaid", "the thank-you address alone doesn't get anyone in");
+
+  // Changing the number closes the old page
+  const to2 = (await abe.b.go(`/e/${gala}/rsvp`, { form: { answer: "yes", plusOnes: "1" } })).headers.get("location")!;
+  ok(to2 !== to && sx.sessions.get(to.split("/").pop()!).status === "expired" && sx.sessions.get(to2.split("/").pop()!).amount_total === 4000, "bringing a +1 makes a new page for two, and the old one can't be paid");
+  // 3 spots, 2 held for Abe: Bea fits, a third person doesn't
+  const beaTo = (await bea.b.go(`/e/${gala}/rsvp`, { form: { answer: "yes", plusOnes: "0" } })).headers.get("location")!;
+  // Lou has no account, and comes from their own address (one address only gets a few new RSVPs a minute).
+  const edge = makeApp({ store, png: nodePng, publicUrl: base, stripe: { key: STRIPE.key, webhookSecret: STRIPE.hook, fetch: stripeFetch } });
+  let louCookie = "";
+  const louPost = async (path: string, form: Record<string, string>) => {
+    const res = await edge(new Request(`${base}${path}`, { method: "POST", body: new URLSearchParams(form), headers: { origin: base, cookie: louCookie } }), { ip: "203.0.113.9" });
+    louCookie ||= res.headers.getSetCookie().find((c) => c.startsWith("hg_"))?.split(";")[0] ?? "";
+    return res.headers.get("location") ?? "";
+  };
+  await louPost(`/e/${gala}/rsvp`, { name: "Lou Late", answer: "yes", plusOnes: "0" });
+  const lou = () => event(gala).invites.find((i) => i.name === "Lou Late")!;
+  ok(lou().status === "waitlist", "spots people are paying for can't be sold twice");
+  s = payOn(to2);
+  const other = await hook("checkout.session.completed", { ...s, id: s.id }, { account: "acct_someone_else" });
+  ok(other.status === 200 && guest(gala, abe.id).status === "unpaid", "a message about someone else's account changes nothing");
+  await hook("checkout.session.completed", s, { account: acct });
+  await hook("checkout.session.completed", s, { account: acct });
+  ok(guest(gala, abe.id).status === "yes" && event(gala).sales!.filter((x) => x.status === "paid").length === 1, "paid: Abe's in, and hearing it twice changes nothing");
+  r = await abe.a("events", { eventId: gala });
+  ok(/123456789/.test(r.data.online.url) && r.data.tickets.yours === "paid A$40", "now they get the join link");
+  ok(/Abe bought 2 tickets for Gala \(A\$40\)/.test((await host.a("briefing")).say), "and the host hears it");
+  ok(/one|Ask the host/.test(await fails(abe.a("event_respond", { eventId: gala, answer: "yes", by: "person", plusOnes: 0 }))), "a paid ticket's number can't quietly change");
+  payOn(beaTo);
+  html = await (await bea.b.go((await bea.b.go(`/e/${gala}/paid`)).headers.get("location")!)).text();
+  ok(/You&#39;re going|You're going/.test(html) && guest(gala, bea.id).status === "yes", "coming back from Stripe is enough when the message is slow");
+  ok(event(gala).status === "locked", "3 of 3 paid: full");
+  html = await (await host.b.go(`/e/${gala}`)).text();
+  ok(/<b>3<\/b> sold, <b>A\$60<\/b>/.test(html), "the host sees the takings");
+  r = await cal.a("events", { eventId: gala });
+  ok(!/A\$60|takings/.test(r.raw.content[0].text), "guests don't");
+
+  // Refunds
+  ok(/person's call/.test(await fails(host.a("event_guests", { eventId: gala, action: "refund", guestId: guest(gala, bea.id).id }))) && !sx.refunds.length, "an agent can't refund on its own");
+  sx.refuseRefund = true;
+  await host.a("event_guests", { eventId: gala, action: "refund", guestId: guest(gala, bea.id).id, by: "person" });
+  let sale = event(gala).sales!.find((x) => x.name.startsWith("Bea"))!;
+  ok(sale.status === "refund_due" && /Insufficient funds/.test(sale.error!) && /hasn't gone through/.test((await host.a("briefing")).say), "a refund Stripe refuses isn't called done: the host hears why");
+  sx.refuseRefund = false;
+  store.tx((db) => (db.events.find((x) => x.id === gala)!.sales!.find((x) => x.id === sale.id)!.retryAt = undefined));
+  await host.a("event_update", { eventId: gala, dressCode: "Black tie" });
+  sale = event(gala).sales!.find((x) => x.id === sale.id)!;
+  ok(sale.status === "refunded" && sx.refunds.length === 1 && sx.refunds[0].fee === "true", "it's tried again, once, and Huddle's cut goes back too");
+  ok(lou().status === "unpaid" && !!lou().holdUntil, "the freed spot is offered to the waitlist, to pay for");
+  store.tx((db) => { const g = db.events.find((x) => x.id === gala)!.invites.find((i) => i.name === "Lou Late")!; g.holdUntil = new Date(Date.now() - 1000).toISOString(); });
+  await dee.b.go(`/e/${gala}/rsvp`, { form: { answer: "yes", plusOnes: "0" } });
+  ok(guest(gala, dee.id).status === "unpaid", "left unpaid too long, it's open to someone else");
+  await host.a("event_guests", { eventId: gala, action: "going", guestId: lou().id });
+  ok(lou().status === "yes" && lou().comp === true, "the host can let someone in free");
+  ok(/already paid for/.test(await fails(host.a("event_update", { eventId: gala, ticketPrice: null }))), "it can't be made free while tickets are sold");
+  await hook("charge.refunded", { object: "charge", refunded: true, payment_intent: "pi_made_up" }, { account: acct });
+  ok(guest(gala, abe.id).status === "yes", "a refund for something else touches no one");
+
+  // Cancelling while someone is on the payment page
+  const deeTo = [...sx.sessions.values()].filter((x) => x.mode === "payment" && x.status === "open").pop()!.url;
+  payOn(deeTo);
+  await host.a("event_update", { eventId: gala, cancel: true });
+  ok(event(gala).sales!.every((x) => x.status === "refunded" || x.status === "expired") && sx.refunds.length === 3, "cancelling refunds everyone, even someone who paid at that moment");
+  ok(/money is on its way back/.test((await abe.a("briefing")).say), "and tells them");
+  ok(/cancelled/.test(await abe.b.submit(`/e/${gala}/pay`, {})), "nothing more can be paid");
+
+  // Someone with no account
+  r = await plan({ title: "Open door", ticketPrice: 10, visibility: "link" });
+  const door = r.data.id;
+  louCookie = "";
+  to = await louPost(`/e/${door}/rsvp`, { name: "Lou Late", answer: "yes" });
+  s = payOn(to);
+  await hook("checkout.session.completed", s, { account: acct });
+  ok(event(door).invites[0].status === "yes" && !event(door).invites[0].userId, "a guest without a Huddle account can buy a ticket from the page link");
+  await host.a("event_guests", { eventId: door, action: "remove", guestId: event(door).invites[0].id, by: "person" });
+  ok(event(door).sales![0].status === "refunded" && !event(door).invites.length, "removing them gives the money back");
+
+  // Stripe down
+  r = await plan({ title: "Quiet", with: ["Abe"], send: true, ticketPrice: 12.5 });
+  sx.down = true;
+  html = await abe.b.submit(`/e/${r.data.id}/rsvp`, { answer: "yes" });
+  ok(/Try again in a minute/.test(html) && /Pay A\$12\.50/.test(html), "Stripe not answering is a message and a retry button, not a crash");
+  sx.down = false;
+  to = (await abe.b.go(`/e/${r.data.id}/pay`, { form: {} })).headers.get("location")!;
+  ok(to.startsWith("https://checkout.stripe.com/") && event(r.data.id).sales!.length === 1, "trying again carries on with the same purchase");
+
+  // Ending
+  sx.subs.get(subId).status = "canceled";
+  await hook("customer.subscription.updated", { id: subId, object: "subscription", status: "active" });
+  ok(!(await host.a("premium")).data.premium, "Stripe's current answer counts, not what an old message says");
+  ok(event(all).invites.length === 9 && event(all).look!.words === "Ten years of us", "plans already made keep what they had");
+  payOn(to);
+  await hook("checkout.session.completed", { id: to.split("/").pop(), object: "checkout.session" }, { account: acct });
+  ok(guest(r.data.id, abe.id).status === "yes", "and tickets on them can still be bought");
+  ok(/part of Huddle Premium/.test(await fails(plan({ ticketPrice: 5 }))), "new ones need Premium again");
+  to = (await host.b.go("/premium", { form: {} })).headers.get("location")!;
+  ok(to.startsWith("https://checkout.stripe.com/") && sx.sessions.get(to.split("/").pop()!).status === "open", "they can come back to it");
+
+  // An owner gives it
+  const was = [...LIMITS.owners];
+  ok((await dee.b.go(`/admin/${dee.id}/premium`, { form: { on: "1" } })).status === 404 && !user(dee.id).premium, "nobody can give themselves Premium");
+  process.env.OWNER_IDS = abe.id;
+  await abe.b.go(`/admin/${dee.id}/premium`, { form: { on: "1" } });
+  ok((await dee.a("premium")).data.premium, "an owner can give it to someone");
+  await abe.b.go(`/admin/${dee.id}/premium`, { form: { on: "0" } });
+  ok(!(await dee.a("premium")).data.premium, "and take it back");
+  LIMITS.owners = [cal.id];
+  ok((await cal.a("premium")).data.premium, "owners have it");
+  LIMITS.owners = was;
+  ok(!JSON.stringify(store.tx((db) => db)).includes(STRIPE.key) && /secret|key/i.test(await fails(abe.a("message_send", { to: "Hal", text: `use ${STRIPE.key}` }))), "Huddle's Stripe key is never stored, or sent in a message");
 }
 
 close();

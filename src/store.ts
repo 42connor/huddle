@@ -134,6 +134,12 @@ export interface User {
   /** The person's other accounts share this (accounts.ts). Private: friends never see it. */
   personId?: string;
   accountKind?: "work" | "personal";
+  /** Huddle Premium (premium.ts): given by an owner, or a Stripe subscription and its last known status. */
+  premium?: { granted?: string; customer?: string; sub?: string; status?: string; endsAt?: string };
+  /** A Premium checkout page they opened and haven't finished. */
+  premiumCheckout?: string;
+  /** Their own Stripe account, where their ticket money goes. ready: Stripe lets it take card payments. */
+  payouts?: { account: string; ready: boolean; currency?: string };
   tokenHash: string;
   connectCode: string;
   connectCodeExpiresAt: string;
@@ -155,8 +161,9 @@ export interface Friendship {
 /**
  * pending: asked, no answer yet. requested: wants in, waiting on the host's approval.
  * waitlist: said yes when it was full. declined: the host said no to a request.
+ * unpaid: said yes to a ticketed plan and hasn't paid yet, so not going until they do.
  */
-export type RSVP = "pending" | "yes" | "maybe" | "no" | "expired" | "requested" | "waitlist" | "declined";
+export type RSVP = "pending" | "yes" | "maybe" | "no" | "expired" | "requested" | "waitlist" | "declined" | "unpaid";
 
 /** Everyone on an event: friends the host's agent invited, and people who came through the link. */
 export interface Invite {
@@ -183,6 +190,37 @@ export interface Invite {
   newFace?: boolean;
   checkedInAt?: string;
   paidAt?: string;
+  /** Ticketed plans: the host let them in without paying. */
+  comp?: boolean;
+  /** Ticketed plans: an unpaid spot is kept for them until then. */
+  holdUntil?: string;
+}
+
+/**
+ * One ticket purchase on the host's own Stripe account. Kept even if the guest is later removed.
+ * open: their checkout page exists. refund_due: Huddle is about to refund it (or will try again).
+ */
+export interface Sale {
+  id: string;
+  guestId: string;
+  name: string;
+  qty: number;
+  /** Hundredths of the currency, in all. */
+  amount: number;
+  currency: string;
+  /** Huddle's cut, included in amount. */
+  fee: number;
+  account: string;
+  status: "open" | "expired" | "paid" | "refund_due" | "refunded";
+  session?: string;
+  url?: string;
+  payment?: string;
+  expiresAt: string;
+  paidAt?: string;
+  refundedAt?: string;
+  tries?: number;
+  retryAt?: string;
+  error?: string;
 }
 
 export interface Booking {
@@ -393,6 +431,11 @@ export interface EventRec {
   guestList: "all" | "guests" | "count";
   questions: Question[];
   chipIn?: ChipIn;
+  /** Paid tickets: the price each in hundredths, in the host's Stripe currency. */
+  tickets?: { price: number; currency: string };
+  sales?: Sale[];
+  /** A custom invitation: the host's own colour and words (their image is posterId). */
+  look?: { color?: string; words?: string };
   links: { playlist?: string; other?: string };
   dressCode?: string;
   rsvpBy: string;
