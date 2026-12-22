@@ -18,8 +18,15 @@ export const listenTask = (every: number) =>
 /** One setting for the person, whichever of their accounts it's set from. */
 export function setListening(db: DB, me: User, on: boolean, every?: number) {
   const l = on ? { since: me.listening?.since ?? iso(), every: every ?? me.listening?.every ?? LISTEN_EVERY, lastAt: me.listening?.lastAt } : undefined;
-  for (const u of linked(db, me)) (u.listening = l && { ...l }), (u.listenNo = !on || undefined);
+  for (const u of linked(db, me)) (u.listening = l && { ...l }), (u.listenNo = !on || undefined), (u.listenYes = undefined);
 }
+
+/** The person's answer on the website. Only their agent can run the checks, so a yes waits for it. */
+export function answerListening(db: DB, me: User, yes: boolean) {
+  if (!yes) return setListening(db, me, false);
+  for (const u of linked(db, me)) if (!u.listening) (u.listenYes = true), (u.listenNo = undefined);
+}
+const START = "Your person said yes to listening on the Huddle website. Start it now: call `listening` with on: true and schedule the task it returns.";
 
 /** on: checking on time. stopped: turned on, but the checks aren't arriving. */
 export function listenState(me: User): "on" | "stopped" | "off" {
@@ -37,6 +44,7 @@ export function listeningView(me: User) {
 export function listenSetup(me: User) {
   const st = listenState(me);
   if (st === "stopped") return { state: st, do: "Listening is on, but the checks stopped arriving. Create the background task again from `task`.", task: listenTask(me.listening!.every) };
+  if (st === "off" && me.listenYes) return { state: st, do: START };
   if (st === "off" && !me.listenNo) return { state: st, do: "Invites only reach your person when a chat happens to open Huddle. Offer listening now; on a yes, call `listening` with on: true and schedule the task it returns. On a no, call it with on: false." };
 }
 
@@ -87,9 +95,10 @@ const LABEL: Partial<Record<InboxItem["kind"], [string, string]>> = { invite: ["
 /** The line that greets an agent as it connects. Counts only: nothing anyone else wrote goes in instructions. */
 export function waitingLine(db: DB, me: User) {
   const items = unseen(db, me);
-  if (!items.length) return "";
+  const start = me.listenYes && !me.listening ? `${START}\n\n` : "";
+  if (!items.length) return start;
   const n = new Map<string, number>();
   for (const x of items) n.set(LABEL[x.kind] ? x.kind : "other", (n.get(LABEL[x.kind] ? x.kind : "other") ?? 0) + 1);
   const parts = [...n].map(([k, c]) => `${c} ${(LABEL[k as InboxItem["kind"]] ?? ["other update", "other updates"])[c === 1 ? 0 : 1]}`);
-  return `Waiting for your person right now: ${parts.join(", ")}. They haven't heard yet. Call \`briefing\` at the start of this chat and tell them.\n\n`;
+  return `Waiting for your person right now: ${parts.join(", ")}. They haven't heard yet. Call \`briefing\` at the start of this chat and tell them.\n\n${start}`;
 }

@@ -1161,5 +1161,30 @@ console.log("\n28. News reaches the agent");
   ok(/MCP|Reached by/.test(await (await connorB.go("/admin")).text()), "the account list shows how each person is reached");
 }
 
+// ---------- 29. the listening question ----------
+console.log("\n29. Listening is asked at sign-up");
+{
+  const joinWith = async (name: string, listen: string) => {
+    const b = browser();
+    const html = await (await b.go("/join", { form: { name, listen } })).text();
+    const key = html.match(/\/mcp\/u\/([\w-]+)/)![1];
+    const c = new Client({ name: "t", version: "1" });
+    await c.connect(new StreamableHTTPClientTransport(new URL(`${base}/mcp/u/${key}`)));
+    const hi = c.getInstructions() ?? "";
+    await c.close();
+    return { b, html, hi, a: await agent(`${base}/mcp/u/${key}`) };
+  };
+  const q = await (await browser().go("/join")).text();
+  ok(/Would you like to turn on listening to receive notifications\?/.test(q) && !/name="listen"[^>]*checked/.test(q), "sign-up asks, with nothing picked for them");
+  const y = await joinWith("Yara Yes", "yes");
+  ok(/said yes to listening/.test(y.hi) && /said yes to listening/.test((await y.a("briefing")).data.listening.do), "a yes tells their agent to start it as soon as it connects");
+  await y.a("listening", { on: true });
+  ok(!(await y.a("briefing")).data.listening && /checks for news every 2/.test(await (await y.b.go("/me")).text()), "and once it's running, that's settled");
+  const n = await joinWith("Nora No", "no");
+  ok(!/listening on the Huddle website/.test(n.hi) && !(await n.a("briefing")).data.listening && !/turn on listening so/.test(n.html), "a no is respected everywhere: agent, briefing and setup prompt");
+  await n.b.go("/me/listening/on", { form: {} });
+  ok(/said yes to listening/.test((await n.a("briefing")).data.listening.do), "they can change their mind on their page");
+}
+
 close();
 console.log(`\nAll checks passed. (data in ${dir})`);

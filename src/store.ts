@@ -119,6 +119,8 @@ export interface User {
   lastBriefingAt?: string;
   /** Their agent checks for news every few minutes in the background (listen.ts). Unset means off. */
   listening?: { since: string; every: number; lastAt?: string };
+  /** They said yes to listening on the website; their agent still has to start it. */
+  listenYes?: boolean;
   /** They turned listening off, so their agent stops offering it. */
   listenNo?: boolean;
   /** What their agent's app says about itself when it connects, and whether it ever tried to hold a live stream open. */

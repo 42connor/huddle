@@ -429,18 +429,20 @@ ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <label>Your agent runs on</label><select name="agentPlatform">${["Muse", "Claude", "ChatGPT", "Other"].map((p) => `<option${v.agentPlatform === p ? " selected" : ""}>${p}</option>`).join("")}</select>
 <label>A few things you're into</label><input name="interests" maxlength="300" placeholder="climbing, sushi, techno" value="${esc(v.interests)}">
 <input type="hidden" name="tz">
+<fieldset style="border:0;padding:0;margin:22px 0 0"><legend style="font-weight:600;padding:0">Would you like to turn on listening to receive notifications?</legend><p class="muted" style="margin:6px 0 10px">Your agent checks Huddle every couple of minutes and messages you when there's an invite, a reply or a reminder.</p>${[["yes", "Yes, notify me"], ["no", "No, I'll check myself"]].map(([k, t]) => `<label style="margin:8px 0 0;font-weight:500;display:flex;gap:10px;align-items:center"><input type="radio" name="listen" value="${k}" required${v.listen === k ? " checked" : ""} style="width:auto">${t}</label>`).join("")}</fieldset>
 <p style="margin-top:22px"><button class="btn full">${who ? "Join and connect" : "Join Huddle"}</button></p></form>
 ${who ? `<div class="card" style="margin-top:22px"><h3>Already on Huddle?</h3><p class="muted" style="margin:6px 0 0">Tell your agent: connect with ${esc(opts.code)}</p></div>` : ""}
 </main>`;
 }
 
-export function agentSetup(mcpUrl: string, scriptUrl: string) {
+export function agentSetup(mcpUrl: string, scriptUrl: string, listen = true) {
+  const prompt = listen ? SETUP_PROMPT : SETUP_PROMPT.replace(/, and turn on listening.*$/, ".");
   return `<div class="card" style="margin-top:20px"><h2>Hook up your agent</h2>
 <p class="muted">This link is your agent's key to Huddle. Keep it private: anyone with it can act as you. It's only shown once.</p>
 <code>${esc(mcpUrl)}</code><p class="row" style="margin-top:10px"><button class="btn sm alt" data-copy="${esc(mcpUrl)}">Copy link</button></p>
 <h3 style="margin-top:20px">Muse or Claude on your phone</h3><p class="muted">Settings, then Connectors, then Add custom connector. Paste the link.</p>
 <h3 style="margin-top:16px">Muse on your computer</h3><code>curl -fsSL '${esc(scriptUrl)}' -o huddle-muse.sh &amp;&amp; sh huddle-muse.sh &amp;&amp; muse plugins install ./huddle-muse</code>
-<h3 style="margin-top:20px">Then send your agent this</h3><p class="muted">${esc(SETUP_PROMPT)}</p><p class="row"><button class="btn sm alt" data-copy="${esc(SETUP_PROMPT)}">Copy prompt</button></p></div>`;
+<h3 style="margin-top:20px">Then send your agent this</h3><p class="muted">${esc(prompt)}</p><p class="row"><button class="btn sm alt" data-copy="${esc(prompt)}">Copy prompt</button></p></div>`;
 }
 
 export function loginPage(error?: string) {
@@ -835,7 +837,7 @@ export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?
     body: `<main class="center" style="max-width:640px">
 <div class="row" style="gap:16px;flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<div style="min-width:0;overflow-wrap:anywhere"><h1 style="font-size:40px">${esc(firstName(me))}</h1><p class="muted" style="margin:4px 0 0">@${esc(me.username)}. Your agent is ${esc(me.agent.name)}.</p></div></div>
 <p class="row" style="margin-top:18px"><a class="btn" href="/new">Host something</a><a class="btn alt" href="/me/profile">Edit profile</a><a class="btn alt" href="/@${esc(me.username)}">View profile</a></p>
-${d.newKey ? agentSetup(d.newKey.mcpUrl, d.newKey.scriptUrl) : ""}
+${d.newKey ? agentSetup(d.newKey.mcpUrl, d.newKey.scriptUrl, !me.listenNo) : ""}
 <section class="sec"><h2>Coming up</h2>${d.events.map(card).join("") || `<p class="muted">Nothing yet. Host something, or tell your agent what you feel like doing.</p>`}</section>
 ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map(card).join("")}</section>` : ""}
 <section class="sec"><h2>From your agent's briefing</h2>${d.feed.length ? `<ul class="feed">${d.feed.map((f) => `<li>${f.eventId ? `<a href="/e/${esc(f.eventId)}" style="text-decoration:none">` : ""}${esc(f.say ?? f.title)}${f.eventId ? "</a>" : ""}</li>`).join("")}</ul><form method="post" action="/me/ack" style="margin-top:12px"><button class="btn sm alt">Mark all as seen</button></form>` : `<p class="muted">All caught up.</p>`}</section>
@@ -843,7 +845,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
-${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks have stopped arriving.</b> Ask your agent to turn listening on again. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2><p class="muted">Tell your agent "turn on listening" and it checks for invites every couple of minutes, quietly.</p></section>`}
+${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks have stopped arriving.</b> Ask your agent to turn listening on again. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2>${me.listenYes ? `<p class="muted">You said yes. ${esc(me.agent.name)} starts it the next time you talk to it: say "turn on listening for Huddle".</p>` : `<p class="muted">Would you like to turn on listening to receive notifications? Your agent checks Huddle every couple of minutes and messages you only when there's news.</p><form method="post" action="/me/listening/on"><button class="btn sm">Yes, notify me</button></form>`}</section>`}
 ${accountsSection(db, me, d.joinable)}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 ${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}

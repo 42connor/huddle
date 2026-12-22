@@ -14,7 +14,7 @@ import { adminPage, CLIENT_JS, doorPage, eventForm, eventPage, joinForm, landing
 import { museInstallScript } from "./muse.js";
 import { canReachOut, cleanArgs, configure, noSecrets } from "./guard.js";
 import { callLabel, pickWhere, pitch } from "./online.js";
-import { setListening } from "./listen.js";
+import { answerListening, setListening } from "./listen.js";
 import { accountOn, addAccount, linkAccounts, linked, setKind, unlinkAccount } from "./accounts.js";
 import { makeMeetings, type MeetingConfig } from "./meetings.js";
 import { configureMaps, looksLikeMapsLink, mapsTick, originOf, pinFresh, resolvePlace, type PlaceIn } from "./maps.js";
@@ -319,6 +319,7 @@ export function makeApp(opts: AppOptions): Handler {
             const tz = validTz(f.tz);
             if (tz) user.tz = tz;
             if (inviter) connect(db, user, inviter.connectCode, "qr");
+            if (f.listen === "yes" || f.listen === "no") answerListening(db, user, f.listen === "yes");
             liveCode(db, user);
             signIn(db, user.id);
             return mePage({ db, me: user, url, feed: [], events: [], open: [], newKey: { mcpUrl: url(`/mcp/u/${token}`), scriptUrl: url(`/muse/${token}.sh`) } });
@@ -403,6 +404,7 @@ export function makeApp(opts: AppOptions): Handler {
           return text("Not found", 404);
         }
         if (path === "/me/ack" && method === "POST") return tx((db, me) => ack(db, me!, pending(db, me!).map((x) => x.id))), redirect("/me");
+        if (path === "/me/listening/on" && method === "POST") return tx((db, me) => answerListening(db, me!, true)), flash('Saved. Now tell your agent: "turn on listening for Huddle".'), redirect("/me");
         if (path === "/me/listening/off" && method === "POST") return tx((db, me) => setListening(db, me!, false)), flash("Listening is off."), redirect("/me");
         if ((m = path.match(/^\/me\/accounts\/(switch|link|add|kind|unlink)$/)) && method === "POST") {
           const f = await form();
