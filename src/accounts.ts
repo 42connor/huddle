@@ -69,7 +69,7 @@ export function accountOn(db: DB, me: User, eventId?: string): User {
 }
 
 /** Which account a tool call is for: the one named, else the one the event, message or friend belongs to. */
-export function accountFor(db: DB, me: User, a: { account?: string; eventId?: string; replyTo?: string; friend?: string }): User {
+export function accountFor(db: DB, me: User, a: { account?: string; eventId?: string; replyTo?: string; friend?: string; team?: boolean }): User {
   const all = linked(db, me);
   if (all.length === 1) return me;
   if (a.account) {
@@ -77,6 +77,7 @@ export function accountFor(db: DB, me: User, a: { account?: string; eventId?: st
     return all.find((u) => u.username === want) ?? (want === "work" ? all.find((u) => kindOf(u) === "work") : undefined) ?? fail(`Your person's accounts are ${all.map((u) => `@${u.username}`).join(", ")}.`);
   }
   if (a.eventId) return accountOn(db, me, a.eventId);
+  if (a.team && !me.team) return all.find((u) => kindOf(u) === "work") ?? me;
   if (a.replyTo) {
     const x = db.inbox.find((i) => i.id === a.replyTo);
     return all.find((u) => u.id === x?.userId) ?? me;

@@ -11,7 +11,7 @@ const HOUR = 3_600_000;
 /** What the agent could fill in from what it already knows about its person. */
 export function profileGaps(u: User) {
   const gaps: string[] = [];
-  if (u.agent.name === u.agent.platform) gaps.push("agentName (what you, the agent, are called)");
+  if (u.agent.name === u.agent.platform) gaps.push("agentName and agentPlatform (what you, the agent, are called and run on)");
   if (u.interests.length < 3) gaps.push("interests (things they'd actually go do: climbing, sushi, techno, board games…)");
   if (!u.tz) gaps.push("tz (their IANA time zone, e.g. America/Los_Angeles or Asia/Tokyo; times are said in it)");
   if (!u.homeArea) gaps.push("homeArea (neighborhood and city, never a street address)");

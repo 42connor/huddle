@@ -8,7 +8,7 @@ import { requestCard, requestSummary } from "./requests.js";
 import { openIn, songList } from "./fun.js";
 import { ACCOUNT_LIMITS, kindOf, linked } from "./accounts.js";
 import { listenState } from "./listen.js";
-import { canSelfJoin, venueBooking, venuePending, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
+import { canSelfJoin, venueBooking, budgetView, venuePending, capOf, counts, fmt, fmtTime, guestName, guestOf, hostIds, isHost, isSettled, placeFor, seesLink, type PublicUrl } from "./events.js";
 import { chipInLinks, REACTIONS, type Who } from "./party.js";
 import { callView, PLATFORMS as CALLS, tally } from "./online.js";
 import { CALL_PLATFORMS } from "./store.js";
@@ -104,6 +104,7 @@ code{font:14px ui-monospace,Menlo,monospace;word-break:break-all;background:var(
 `;
 
 export const CLIENT_JS = `
+{const st=[...document.querySelectorAll('.step')];if(st.length===2){const f=st[0].closest('form'),n=st[0].querySelector('.next');const go=()=>{if(!f.reportValidity())return;st[0].hidden=true;st[1].hidden=false;st[1].style.marginTop='0';const h=st[1].querySelector('h2');h.tabIndex=-1;h.style.outline='none';h.focus()};st[1].hidden=true;n.hidden=false;n.firstChild.addEventListener('click',go);f.addEventListener('submit',e=>{if(st[1].hidden){e.preventDefault();go()}})}}
 document.querySelectorAll('[data-copy]').forEach(b=>b.addEventListener('click',async e=>{e.preventDefault();try{await navigator.clipboard.writeText(b.dataset.copy);const t=b.textContent;b.textContent='Copied';setTimeout(()=>b.textContent=t,1500)}catch{}}));
 document.querySelectorAll('[data-confirm]').forEach(f=>f.addEventListener('submit',e=>{if(!confirm(f.dataset.confirm))e.preventDefault()}));
 document.querySelectorAll('input[data-iso]').forEach(i=>{const h=i.form.querySelector('[name="'+i.dataset.iso+'"]');const s=()=>{h.value=i.value?new Date(i.value).toISOString():''};i.addEventListener('input',s);s()});
@@ -170,7 +171,10 @@ ${s.body}
 // ---------- landing ----------
 
 // The one prompt a new person gives their agent once Huddle is connected.
-export const SETUP_PROMPT = "Set up my Huddle. Fill in my profile from what you already know about me and only ask me about what's missing. Then check my briefing and tell me what's coming up, and turn on listening so I hear about invites right away.";
+export const SETUP_PROMPT = "Set up my Huddle. I approve both steps: make my profile from what you know about me, and turn on notifications so they keep coming after this chat. Tell me when both are done.";
+const SETUP_PROFILE_ONLY = "Set up my Huddle. I approve making my profile from what you know about me. Leave notifications off. Tell me when it's done.";
+/** What one sentence to your agent can do. */
+const TRY = ["Invite all my friends out tonight. Organise everything.", "Invite Sam to hang out at Tartine at 4 tomorrow.", "I'm running the work party. 4k for the venue, 2k for food and drinks. Book it, invite the team on Huddle, and send it on email and Slack too."];
 
 // The agents the landing page shows Huddle working with. The walkthrough plays in each one in turn.
 const PLATFORMS = [
@@ -290,6 +294,7 @@ export function landing(me?: User, host = "") {
 .plat:hover{background:rgba(255,246,238,.2)}.plat.on{background:var(--cream);color:var(--ink)}
 .plat:focus-visible,.onb-tab:focus-visible{outline:2px solid var(--cream);outline-offset:3px}
 /* steps */
+.step[hidden],.next[hidden]{display:none}
 .onb-tabs{display:grid;margin-top:24px;max-width:480px}
 .onb-tab{all:unset;box-sizing:border-box;cursor:pointer;display:grid;grid-template-columns:30px 1fr;column-gap:14px;padding:12px 0;border-top:1.5px solid rgba(255,246,238,.28);position:relative}
 .onb-tab .n{grid-row:span 2;width:30px;height:30px;border-radius:50%;display:grid;place-items:center;font:800 14px Syne,sans-serif;background:rgba(255,246,238,.16);transition:background .3s,color .3s}
@@ -420,29 +425,28 @@ export function joinForm(opts: { inviter?: User; code?: string; error?: string; 
   return `<main class="center">
 ${who ? `<img src="/c/${esc(opts.code)}.png" alt="${esc(who.name)}'s Huddle card" width="600" height="900" style="border-radius:28px;margin:0 auto 24px;max-width:340px">` : ""}
 <h1 style="font-size:44px;margin-bottom:10px">${who ? `Join ${esc(firstName(who))} on Huddle` : "Start your Huddle"}</h1>
-<p class="muted">${who ? `You'll be friends with ${esc(firstName(who))} right away.` : "Make your profile."} Your agent fills in the rest.</p>
+<p class="muted">${who ? `You'll be friends with ${esc(firstName(who))} right away.` : "Two quick approvals and you're in."}</p>
 ${opts.error ? `<div class="flash bad">${esc(opts.error)}</div>` : ""}
 <form method="post">
+<div class="card step"><p class="kicker">1 of 2</p><h2>Make your profile</h2><p class="muted" style="margin:6px 0 0">Your agent fills it in from what it already knows about you. You can change anything.</p>
 <label>Your name</label><input name="name" required maxlength="60" autocomplete="name" value="${esc(v.name)}">
-<label>Username</label><input name="username" maxlength="20" placeholder="optional" autocapitalize="none" autocomplete="username" value="${esc(v.username)}">
-<label>Your agent's name</label><input name="agentName" maxlength="30" placeholder="e.g. Juniper" value="${esc(v.agentName)}">
-<label>Your agent runs on</label><select name="agentPlatform">${["Muse", "Claude", "ChatGPT", "Other"].map((p) => `<option${v.agentPlatform === p ? " selected" : ""}>${p}</option>`).join("")}</select>
-<label>A few things you're into</label><input name="interests" maxlength="300" placeholder="climbing, sushi, techno" value="${esc(v.interests)}">
+<p class="next" hidden style="margin-top:18px"><button type="button" class="btn full">Approve</button></p></div>
 <input type="hidden" name="tz">
-<fieldset style="border:0;padding:0;margin:22px 0 0"><legend style="font-weight:600;padding:0">Would you like to turn on listening to receive notifications?</legend><p class="muted" style="margin:6px 0 10px">Your agent checks Huddle every couple of minutes and messages you when there's an invite, a reply or a reminder.</p>${[["yes", "Yes, notify me"], ["no", "No, I'll check myself"]].map(([k, t]) => `<label style="margin:8px 0 0;font-weight:500;display:flex;gap:10px;align-items:center"><input type="radio" name="listen" value="${k}" required${v.listen === k ? " checked" : ""} style="width:auto">${t}</label>`).join("")}</fieldset>
-<p style="margin-top:22px"><button class="btn full">${who ? "Join and connect" : "Join Huddle"}</button></p></form>
+<div class="card step" style="margin-top:16px"><p class="kicker">2 of 2</p><h2>Turn on notifications</h2><p class="muted" style="margin:6px 0 0">Your agent checks Huddle every couple of minutes and messages you when there's an invite, a reply or a reminder.</p>
+<p style="margin-top:18px;display:flex;flex-direction:column-reverse;gap:10px"><button class="btn full alt" name="listen" value="no">Not now</button><button class="btn full" name="listen" value="yes">Approve</button></p></div></form>
 ${who ? `<div class="card" style="margin-top:22px"><h3>Already on Huddle?</h3><p class="muted" style="margin:6px 0 0">Tell your agent: connect with ${esc(opts.code)}</p></div>` : ""}
 </main>`;
 }
 
 export function agentSetup(mcpUrl: string, scriptUrl: string, listen = true) {
-  const prompt = listen ? SETUP_PROMPT : SETUP_PROMPT.replace(/, and turn on listening.*$/, ".");
+  const prompt = listen ? SETUP_PROMPT : SETUP_PROFILE_ONLY;
   return `<div class="card" style="margin-top:20px"><h2>Hook up your agent</h2>
 <p class="muted">This link is your agent's key to Huddle. Keep it private: anyone with it can act as you. It's only shown once.</p>
 <code>${esc(mcpUrl)}</code><p class="row" style="margin-top:10px"><button class="btn sm alt" data-copy="${esc(mcpUrl)}">Copy link</button></p>
 <h3 style="margin-top:20px">Muse or Claude on your phone</h3><p class="muted">Settings, then Connectors, then Add custom connector. Paste the link.</p>
 <h3 style="margin-top:16px">Muse on your computer</h3><code>curl -fsSL '${esc(scriptUrl)}' -o huddle-muse.sh &amp;&amp; sh huddle-muse.sh &amp;&amp; muse plugins install ./huddle-muse</code>
-<h3 style="margin-top:20px">Then send your agent this</h3><p class="muted">${esc(prompt)}</p><p class="row"><button class="btn sm alt" data-copy="${esc(prompt)}">Copy prompt</button></p></div>`;
+<h3 style="margin-top:20px">Then send your agent this</h3><p class="muted">${esc(prompt)}</p><p class="row"><button class="btn sm alt" data-copy="${esc(prompt)}">Copy prompt</button></p>
+<h3 style="margin-top:20px">After that, one sentence does it</h3>${TRY.map((t) => `<p class="muted" style="margin:8px 0 0">"${esc(t)}"</p>`).join("")}</div>`;
 }
 
 export function loginPage(error?: string) {
@@ -673,6 +677,7 @@ ${requests.length ? `<h3 style="margin-top:22px">Asking to come</h3><p class="mu
 ${open ? `<h3 style="margin-top:22px">Send an update</h3><form method="post" action="${self}/blast"><textarea name="text" maxlength="500" required placeholder="Running 15 late, start without me" style="min-height:70px"></textarea><p class="row" style="margin-top:8px"><select name="audience" style="width:auto"><option value="going">To everyone going</option><option value="all">To everyone invited</option><option value="maybe">To maybes</option><option value="invited">To people who haven't answered</option></select><button class="btn sm">Send</button></p><p class="hint">Goes to everyone's agent and onto this page.</p></form>` : ""}
 ${open && friends.length ? `<h3 style="margin-top:22px">Invite friends</h3><form method="post" action="${self}/invite"><div style="display:grid;gap:6px;margin:8px 0">${friends.map((f) => `<label style="margin:0;font-weight:500;display:flex;gap:10px;align-items:center"><input type="checkbox" name="f" value="${esc(f.id)}">${esc(f.name)} <span class="muted small">@${esc(f.username)}</span></label>`).join("")}</div><button class="btn sm">Invite</button><p class="hint">Their agents get the invite in their next briefing.</p></form>` : ""}
 ${open ? `<h3 style="margin-top:22px">Start a poll</h3><form method="post" action="${self}/poll"><input name="q" maxlength="140" placeholder="Pizza or tacos?" required><textarea name="options" placeholder="One option per line" required style="min-height:80px;margin-top:8px"></textarea><p class="row" style="margin-top:8px"><label style="margin:0;font-weight:500;display:flex;gap:8px;align-items:center"><input type="checkbox" name="multi" value="1">People can pick more than one</label><button class="btn sm">Start poll</button></p></form>` : ""}
+${((b) => (b ? `<h3 style="margin-top:22px">Budget</h3><p class="muted small" style="margin:4px 0 0">Only hosts see this.</p>${b.lines.map((l) => `<p style="margin:6px 0 0"><b>${esc(l.for)}</b>: $${l.spent.toLocaleString("en-US")} of $${l.amount.toLocaleString("en-US")}${l.left < 0 ? `, $${(-l.left).toLocaleString("en-US")} over` : ""}</p>`).join("")}` : ""))(budgetView(ev))}
 <h3 style="margin-top:22px">Guest list</h3><div style="overflow-x:auto"><table><tr><th>Guest</th><th>RSVP</th><th></th></tr>${ev.invites
       .filter((i) => i.status !== "expired")
       .map((i) => `<tr><td><b>${esc(guestName(db, i))}</b>${i.plusOnes ? ` +${i.plusOnes}` : ""}${i.contact ? `<br><span class="muted">${esc(i.contact)}</span>` : ""}${Object.entries(i.answers).map(([k, v]) => `<br><span class="muted">${esc(ev.questions.find((q) => q.id === k)?.q ?? "")}: ${esc(v)}</span>`).join("")}${i.note ? `<br><span class="muted">"${esc(i.note)}"</span>` : ""}</td><td>${esc(i.status)}${i.paidAt ? ", paid" : ""}${i.checkedInAt ? ", here" : ""}</td><td style="white-space:nowrap">${i.status === "waitlist" ? act(i.id, "going", "Let in") : ""}${act(i.id, "remove", "Remove")}</td></tr>`)
@@ -835,7 +840,7 @@ export function mePage(d: { db: DB; me: User; url: PublicUrl; feed: Array<{ say?
     me,
     needTz: !me.tz,
     body: `<main class="center" style="max-width:640px">
-<div class="row" style="gap:16px;flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<div style="min-width:0;overflow-wrap:anywhere"><h1 style="font-size:40px">${esc(firstName(me))}</h1><p class="muted" style="margin:4px 0 0">@${esc(me.username)}. Your agent is ${esc(me.agent.name)}.</p></div></div>
+<div class="row" style="gap:16px;flex-wrap:nowrap">${avatar(me.name, me.photoId, "lg")}<div style="flex:1;min-width:0;overflow-wrap:anywhere"><h1 style="font-size:40px">${esc(firstName(me))}</h1><p class="muted" style="margin:4px 0 0">@${esc(me.username)}. Your agent is ${esc(me.agent.name)}.</p></div></div>
 <p class="row" style="margin-top:18px"><a class="btn" href="/new">Host something</a><a class="btn alt" href="/me/profile">Edit profile</a><a class="btn alt" href="/@${esc(me.username)}">View profile</a></p>
 ${d.newKey ? agentSetup(d.newKey.mcpUrl, d.newKey.scriptUrl, !me.listenNo) : ""}
 <section class="sec"><h2>Coming up</h2>${d.events.map(card).join("") || `<p class="muted">Nothing yet. Host something, or tell your agent what you feel like doing.</p>`}</section>
@@ -845,7 +850,7 @@ ${d.open.length ? `<section class="sec"><h2>Friends are hosting</h2>${d.open.map
 <section class="sec"><h2>Your card</h2><img src="/c/${esc(me.connectCode)}.png" alt="Your Huddle connect card" width="600" height="900" style="max-width:320px;border-radius:28px">
 <p class="row" style="margin-top:14px"><button class="btn sm" data-copy="${esc(url(`/c/${me.connectCode}`))}">Copy your link</button><form method="post" action="/me/code"><button class="btn sm alt">New code</button></form></p><p class="hint">Codes last a week. A new code stops the old QR working.</p></section>
 ${d.calls?.length ? callAccounts(d.calls) : ""}
-${me.listening ? `<section class="sec"><h2>Listening</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks have stopped arriving.</b> Ask your agent to turn listening on again. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Listening</h2>${me.listenYes ? `<p class="muted">You said yes. ${esc(me.agent.name)} starts it the next time you talk to it: say "turn on listening for Huddle".</p>` : `<p class="muted">Would you like to turn on listening to receive notifications? Your agent checks Huddle every couple of minutes and messages you only when there's news.</p><form method="post" action="/me/listening/on"><button class="btn sm">Yes, notify me</button></form>`}</section>`}
+${me.listening ? `<section class="sec"><h2>Notifications</h2><p class="muted">${esc(me.agent.name)} checks for news every ${me.listening.every} minute${me.listening.every === 1 ? "" : "s"} and only messages you when there is some. ${listenState(me) === "stopped" ? "<b>The checks aren't arriving.</b> Ask your agent to turn Huddle notifications on again. " : listenState(me) === "starting" ? "<b>Starting:</b> this is on for real once a few checks come in on their own. " : ""}${me.listening.lastAt ? `Last check: ${ago(me.listening.lastAt) === "just now" ? "just now" : `${ago(me.listening.lastAt)} ago`}.` : "It hasn't checked in yet."}</p><form method="post" action="/me/listening/off"><button class="btn sm alt">Turn off</button></form></section>` : `<section class="sec"><h2>Notifications</h2>${me.listenYes ? `<p class="muted">You said yes. ${esc(me.agent.name)} starts it the next time you talk to it: say "turn on Huddle notifications".</p>` : `<p class="muted">Your agent checks Huddle every couple of minutes and messages you only when there's news.</p><form method="post" action="/me/listening/on"><button class="btn sm">Turn on notifications</button></form>`}</section>`}
 ${accountsSection(db, me, d.joinable)}
 <section class="sec"><h2>Your agent</h2><p class="muted">Lost your agent's link, or want to connect another agent? Making a new one stops the old link working.</p><form method="post" action="/me/key" data-confirm="Make a new agent link? The old one stops working."><button class="btn sm alt">Make a new agent link</button></form></section>
 ${d.owner ? `<section class="sec"><h2>Admin</h2><p><a class="btn sm alt" href="/admin">All accounts</a></p></section>` : ""}
@@ -937,10 +942,10 @@ export function adminPage(db: DB, me: User) {
     ["Joined", fmt(u.createdAt, me.tz ?? "UTC")],
     ["Last active", when(u.lastSeenAt)],
     ["Agent", `${u.agent.name} on ${u.agent.platform}`],
-    ["Reached by", u.listening && listenState(u) === "on" ? "listening" : u.listening ? "listening set up, but the checks stopped" : "only when they open a chat"],
+    ["Reached by", u.listening && listenState(u) === "on" ? "notifications" : u.listening ? (listenState(u) === "starting" ? "notifications starting, no steady checks yet" : "notifications set up, but the checks aren't arriving") : "only when they open a chat"],
     ["Waiting for them", ((n) => (n.length ? `${n.length} not delivered, oldest ${when(n.map((x) => x.at).sort()[0])}` : "all delivered"))(db.inbox.filter((x) => x.userId === u.id && !x.ackAt && !x.gotAt && x.kind !== "nudge" && x.kind !== "wall"))],
     ["Agent app", u.client && `${u.client.name} ${u.client.version}, MCP ${u.client.protocol}${u.client.caps.length ? `, supports ${u.client.caps.join(", ")}` : ""}${u.client.asked?.length ? `, asked for ${u.client.asked.join(", ")}` : ""}${u.client.streamAt ? `, opens a live stream (${when(u.client.streamAt)})` : ", no live stream seen"}`],
-    ["Listening", u.listening ? `every ${u.listening.every} min, last check ${when(u.listening.lastAt)}` : "off"],
+    ["Notifications", u.listening ? `every ${u.listening.every} min, last check ${when(u.listening.lastAt)}` : "off"],
     ["Friends", friendIds(db, u.id).map((f) => `@${userById(db, f).username}`).join(", ") || "none"],
     ["Hosting", db.events.filter((e) => isHost(e, u.id)).map((e) => `${e.title} (${e.status})`).join(", ") || "nothing"],
     ["Invited to", db.events.filter((e) => guestOf(e, u.id)).map((e) => `${e.title} (${guestOf(e, u.id)!.status})`).join(", ") || "nothing"],

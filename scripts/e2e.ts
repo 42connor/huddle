@@ -1114,7 +1114,7 @@ console.log("\n28. News reaches the agent");
   const deeRec = () => store.tx((db) => structuredClone(db.users.find((u) => u.username === "deequiet")!));
   await dee("connect", { code: connorCode() });
   r = await dee("briefing");
-  ok(r.data.listening?.state === "off" && /Offer listening/.test(r.data.listening.do), "without listening, the briefing gets it set up");
+  ok(r.data.listening?.state === "off" && /Turn on notifications\?/.test(r.data.listening.do), "without listening, the briefing gets it set up");
   await dee("briefing_ack", { ids: r.data.items.map((x: any) => x.id) });
   ok((await greet()).startsWith("Huddle is a friends network"), "nothing waiting, no greeting");
   const plan = async (title: string, rsvp?: number) => { const e = await connor("event_plan", { idea: "drinks", title, startsAt: hrs(40), with: ["@deequiet"], guests: 1, place: { name: "Exchange" } }); const sent = await connor("event_invite", { eventId: e.data.id }); return { id: e.data.id, sent }; };
@@ -1133,6 +1133,11 @@ console.log("\n28. News reaches the agent");
   ok(!!deeRec().client?.streamAt, "and whether it tries to hold a live stream open");
   await dee("listening", { on: true });
   await dee("listen");
+  await dee("listen");
+  ok(/starting/.test((await dee("listening")).raw.content[0].text), "one or two checks by hand don't count as notifications working");
+  const spaced = async () => { store.tx((db) => { db.users.find((u) => u.username === "deequiet")!.listening!.lastAt = new Date(Date.now() - 120_000).toISOString(); }); await dee("listen"); };
+  await spaced(); await spaced();
+  ok((await dee("listening")).data.state === "on", "checks that keep arriving on a timer do");
   const p2 = await plan("Second round");
   ok(!/next time they talk/.test(p2.sent.say) && (await dee("profile_get")).raw.content.length === 1, "with listening on, the check delivers it and other work isn't touched");
   ok((await dee("listen")).data.news.length === 1, "the check has it");
@@ -1175,15 +1180,66 @@ console.log("\n29. Listening is asked at sign-up");
     return { b, html, hi, a: await agent(`${base}/mcp/u/${key}`) };
   };
   const q = await (await browser().go("/join")).text();
-  ok(/Would you like to turn on listening to receive notifications\?/.test(q) && !/name="listen"[^>]*checked/.test(q), "sign-up asks, with nothing picked for them");
+  ok(/1 of 2[\s\S]*Make your profile[\s\S]*2 of 2[\s\S]*Turn on notifications/.test(q) && (q.match(/<input name=/g) ?? []).length === 1, "sign-up is two approvals and a name");
   const y = await joinWith("Yara Yes", "yes");
-  ok(/said yes to listening/.test(y.hi) && /said yes to listening/.test((await y.a("briefing")).data.listening.do), "a yes tells their agent to start it as soon as it connects");
+  ok(/already approved notifications/.test(y.hi) && /already approved notifications/.test((await y.a("briefing")).data.listening.do), "a yes tells their agent to start it as soon as it connects");
   await y.a("listening", { on: true });
   ok(!(await y.a("briefing")).data.listening && /checks for news every 2/.test(await (await y.b.go("/me")).text()), "and once it's running, that's settled");
   const n = await joinWith("Nora No", "no");
-  ok(!/listening on the Huddle website/.test(n.hi) && !(await n.a("briefing")).data.listening && !/turn on listening so/.test(n.html), "a no is respected everywhere: agent, briefing and setup prompt");
+  ok(!/already approved/.test(n.hi) && !(await n.a("briefing")).data.listening && /Leave notifications off/.test(n.html), "a no is respected everywhere: agent, briefing and setup prompt");
   await n.b.go("/me/listening/on", { form: {} });
-  ok(/said yes to listening/.test((await n.a("briefing")).data.listening.do), "they can change their mind on their page");
+  ok(/already approved notifications/.test((await n.a("briefing")).data.listening.do), "they can change their mind on their page");
+}
+
+// ---------- 30. one sentence ----------
+console.log("\n30. One sentence plans it and sends it");
+{
+  const mk = async (name: string) => { const t = store.tx((db) => createUser(db, { name })); return { id: t.user.id, a: await agent(`${base}/mcp/u/${t.token}`) }; };
+  const [zed, ana, bo, cy] = [await mk("Zed Host"), await mk("Ana Uno"), await mk("Bo Dos"), await mk("Cy Tres")];
+  const code = store.tx((db) => liveCode(db, db.users.find((u) => u.id === zed.id)!));
+  for (const p of [ana, bo, cy]) await p.a("connect", { code });
+  const invited = (id: string) => store.tx((db) => db.events.find((e) => e.id === id)!.invites.map((i) => db.users.find((u) => u.id === i.userId)!.name.split(" ")[0]).sort().join());
+  const fails = async (args: any) => { try { await zed.a("event_plan", args); return ""; } catch (e) { return String(e); } };
+
+  // "Invite Ana to hang out at Tartine at 4"
+  const cafe = { idea: "Invite Ana to hang out at Tartine", title: "Tartine", startsAt: hrs(30), place: { name: "Tartine" }, with: ["Ana"], send: true };
+  r = await zed.a("event_plan", cafe);
+  ok(/Invited Ana\./.test(r.say) && invited(r.data.id) === "Ana", "one friend, one place: one call, and only that friend is invited");
+  r = await ana.a("briefing");
+  ok(/Tartine/.test(r.say) && !/Invite Ana to hang out/.test(r.raw.content[0].text), "the guest hears the plan, not what the host told their agent");
+  ok(/already planned/.test(await fails(cafe)), "a retried call doesn't invite twice");
+
+  // "Invite all my friends out tonight, organise everything"
+  r = await zed.a("event_plan", { idea: "invite all my friends out tonight, organise everything", title: "Tonight at Kaze", startsAt: hrs(5), place: { name: "Kaze Sushi" }, with: ["all my friends"], send: true });
+  ok(invited(r.data.id) === "Ana,Bo,Cy", "all my friends, in one call");
+  ok(/Where is it/.test(await fails({ idea: "x out", title: "Out", startsAt: hrs(6), with: ["Bo"], send: true })) && /Who's it for/.test(await fails({ idea: "x out", title: "Out", startsAt: hrs(6), place: { name: "Bar" }, send: true })), "it won't send without a place or without names");
+
+  // The work party
+  const party = { idea: "I am running the work party, budget 4k for venue and 2k for food and drinks", title: "Work party", startsAt: hrs(24 * 14), with: ["my team"], budget: [{ for: "venue", amount: 4000 }, { for: "food and drinks", amount: 2000 }], alsoSend: ["email", "Slack"], send: true };
+  ok(/who's on their team/.test(await fails(party)), "a personal account is asked who the team is, once");
+  await zed.a("profile_update", { by: "person", team: ["Ana", "Bo"] });
+  r = await zed.a("event_plan", party);
+  const wp = r.data.id;
+  ok(/Nobody's been invited yet/.test(r.say) && invited(wp) === "" && !r.data.alsoSend.message && r.data.budget.left === 6000, "the venue comes first: nothing goes out, and the budget is set");
+  const venue = r.data.bookings.find((b: any) => b.when === "before_invites");
+  ok(venue.budget === "venue" && r.data.bookings.some((b: any) => /food and drinks, up to \$2,000/.test(b.what)), "each budget line has something to book");
+  r = await zed.a("event_update", { eventId: wp, place: { name: "The Loft" }, bookings: [{ id: venue.id, status: "booked", cost: 3500, ref: "L-1" }] });
+  ok(!r.data.venue.invitesWait, "picking the venue and booking it can be one call");
+  ok(r.data.budget.spent === 3500 && r.data.budget.lines[0].left === 500, "a booking comes off its budget line");
+  r = await zed.a("event_invite", { eventId: wp });
+  const msg = r.data.alsoSend.message;
+  ok(invited(wp) === "Ana,Bo" && /by email and slack with your own tools/.test(r.say), "then the team is invited, and the agent is told to do email and Slack");
+  ok(/The Loft/.test(msg) && msg.includes(`/e/${wp}`) && !/4k|4,?000|3,?500|budget/i.test(msg), "the message is ready to send, with no budget in it");
+  r = await zed.a("event_update", { eventId: wp, sent: ["email", "slack"] });
+  ok(r.data.alsoSend.channels.every((c: any) => c.status === "sent"), "sent channels are ticked off");
+  const colleague = browser();
+  const page = await (await colleague.go(`/e/${wp}`)).text();
+  ok(/Work party/.test(page) && !/4,?000|3,?500|Ana Uno/.test(page), "a colleague without Huddle can open the page, and sees no budget or guest list");
+  await colleague.go(`/e/${wp}/rsvp`, { form: { name: "Dana Slack", answer: "yes" } });
+  r = await zed.a("events", { eventId: wp });
+  ok(r.data.going.includes("Dana Slack") && /^1 going/.test(r.data.headcount), "and RSVP from the link, past the number invited on Huddle");
+  r = await ana.a("events", { eventId: wp });
+  ok(!r.data.budget && !/3500|4000|4k/.test(r.raw.content[0].text), "guests' agents never see the budget");
 }
 
 close();

@@ -1,12 +1,12 @@
 // The MCP tools. One server per request, bound to the person whose token signed it.
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
-import { THEMES, UserError, type CallPlatform, type DB, type Store, type User } from "./store.js";
+import { THEMES, UserError, type CallPlatform, type DB, type EventRec, type Store, type User } from "./store.js";
 import {
-  ack, cleanList, cleanUsername, connect, dayIdx, tzOf, validTz, findFriend, friendIds, friendsNamed, friendView, iso, liveCode, newSession, rotateCode, sendMessage, shareLocation, suggest, unfriend, userById, DAYS,
+  isTeamWord, ack, cleanList, cleanUsername, connect, dayIdx, tzOf, validTz, findFriend, friendIds, friendsNamed, friendView, iso, liveCode, newSession, rotateCode, sendMessage, shareLocation, suggest, unfriend, userById, DAYS,
 } from "./social.js";
 import { addSongs, drawStraws, removeSong, songsView, upSong } from "./fun.js";
-import { discover, eventView, seesGuestNames, venuePending, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
+import { discover, eventView, seesGuestNames, venueBooking, venuePending, hosted, myEvents, planEvent, respond, sendInvites, sweep, updateEvent, type PublicUrl } from "./events.js";
 import { actor, addBring, addPost, blast, claimBring, closePoll, createPoll, deletePost, guestAction, guestList, pickOption, react, removeBring, reply, vote, REACTIONS } from "./party.js";
 import { briefing, profileGaps } from "./brief.js";
 import { ACCOUNT_LIMITS, accountFor, accountView, addAccount, linked, setKind } from "./accounts.js";
@@ -24,7 +24,9 @@ export const INSTRUCTIONS = `Huddle is a friends network and party app run by ag
 
 When you wake (daily brief, a scheduled check, or the start of a chat): call \`briefing\`. Work its \`say\` lines into what you tell your person (they're written to be said as-is, e.g. "Yo, John invited you to bowling Friday at 7…"; rephrase freely), urgent first. Then \`briefing_ack\` the ids you delivered or handled. Items marked \`alreadyTold\` went out while listening: no need to announce them again. If your person opened the chat with something else, do that first.
 
-Listening: with it on, you hear about invites, RSVPs, messages and reminders within minutes. It's part of setting up: \`briefing\` says when it's missing or has stopped (\`listening.do\`). When your person wants it ("turn on listening", or yes when you offer it), call \`listening\` with on: true and create a recurring background task in your own scheduler from the \`task\` it returns. It gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. "Stop listening": on: false, and delete the task.
+Setup is two approvals and nothing else: (1) make the profile, from what you already know, and (2) turn on notifications. If your person already gave them (on the website, or in the message that connected you), do both without asking again, then say in a line or two what you filled in and that notifications are on.
+
+Notifications (the \`listening\` tool): a background task of yours calls \`listen\`, so your person hears about invites, RSVPs, messages and reminders within minutes. \`briefing\` says when it's missing or has stopped (\`listening.do\`). To turn it on, call \`listening\` with on: true and create a recurring task in your own scheduler from the \`task\` it returns. Scheduled runs start fresh, so they need Huddle as a saved connector (you're set if that's how you're connected); a link that was only pasted in a chat has to be saved as a connector or in your secure storage first. The task gets a run of its own, separate from every chat and every other task, and \`listen\` is the only thing it calls. If your scheduler's shortest repeat is longer, use that and save it with everyMinutes. Tell your person it's on once the task exists. "Turn off notifications" or "stop listening": on: false, and delete the task.
 
 Profiles: you fill them in. When \`briefing\` lists profile gaps, fill what you already know about your person with \`profile_update\` (by: "agent") and tell them once, briefly, what you filled. Ask only about what you can't infer, one question at a time. Never put anything sensitive in a profile (health, money, exact address, anything they'd mind friends seeing): friends' agents read it. Birthday only if they tell you.
 
@@ -32,13 +34,17 @@ Accounts: your person can have a work account and two personal ones (\`accounts\
 
 Invites: each comes with \`advice\` from your person's own rules. If \`advice.mayAnswerAlone\` is true you may answer with \`event_respond\` (by: "agent") and tell them after. Otherwise ask them, then answer. If the host asks questions, only your person can answer them.
 
-Hosting: when your person wants to throw something, \`event_plan\` it (it picks who to ask from shared interests, who's nearby, and who they haven't seen; it can run a date poll instead of a fixed date, and set a theme, capacity, +1s, questions, chip-in and a bring list). Show them the plan in a sentence or two, and on their OK \`event_invite\`. Friends' agents answer; a no or silence frees the spot for the next person automatically. The page link (\`shareLink\`) lets anyone else RSVP too, unless it's invite-only. Do the bookings with your own tools (calendar, reservations, tickets), always asking before anything that costs money, and record them with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
+Hosting: one sentence from your person should be enough. You do the organising with your own tools (maps, web, reservations, calendar, email, Slack); Huddle holds the plan, the invites and the RSVPs. Fill in what they left out with a sensible choice, and ask only when you can't tell who or when. When they asked you to invite people, that's the go-ahead: pass \`send: true\` and it goes out to exactly the people they named.
+- "Invite Sam to hang at Tartine at 4": one call, \`event_plan\` with title, startsAt, place, with: ["Sam"], send: true.
+- "Invite all my friends out tonight, organise everything": read \`friends\` (tastes, food, areas), pick a time and a real place that suits them with your maps and reviews tools, hold a table if the place takes holds, then \`event_plan\` with place, with: ["all my friends"], send: true. Tell your person what you set up.
+- "I'm running the work party, 4k for the venue and 2k for food and drinks, book it and invite the team, on email and Slack too": \`event_plan\` with \`budget\` lines, with: ["my team"], alsoSend: ["email", "slack"], send: true. Then find venues that fit the budget, bring your person the best one or two with the price, and on their OK book it (they do any payment) and save it with \`event_update\` bookings (status 'booked', cost). Then \`event_invite\`, send \`alsoSend.message\` with your own email and Slack tools to the people and channel they meant, and mark it with \`event_update\` sent. The budget is only shown to hosts.
+When they're still musing ("maybe bowling Friday?"), leave out send: \`event_plan\` suggests who to ask from shared interests, who's nearby and who they haven't seen; show them the plan in a sentence or two, and \`event_invite\` on their OK. It can also run a date poll, and set a theme, capacity, +1s, questions, chip-in and a bring list. A no or silence frees the spot for the next person automatically. \`shareLink\` lets anyone else RSVP, unless it's invite-only. Ask before anything that costs money, and record bookings with \`event_update\`. Blasts (\`event_post\` with blast) reach every guest's agent: only send what your person wants said.
 
 Online: friends far away? Give \`event_plan\` an \`online\` call (Zoom, Meet, Discord, Teams, FaceTime, WhatsApp, Jitsi, Whereby, Twitch, YouTube), alone or next to a place. "Game sesh tonight at 6 on Discord" is one call. The join link comes from your person's saved room (\`profile_update\` rooms), from Huddle (Jitsi needs no account; Zoom and Meet once your person connects that account on their Huddle page, see \`profile_get\` huddleMakesLinksFor. Huddle makes it once the plan is set, meaning a fixed time, a place or call, and invites out, then moves or cancels it with the plan; reminders and the calendar file wait for that too), or from you: if the plan's bookings say to make the link, make the meeting with your own Zoom or calendar tools, then \`event_update\` online.url. If your person keeps making Zoom or Meet plans and you have no tools for that, tell them they can connect it on their Huddle page (\`web_link\`). Everyone going gets reminders with what it is, when in their own time zone, and how to join.
 
 Sharing: plans are private to the people invited by default. When your person is just going somewhere and happy for anyone to come ("heading to Glenelg beach this arvo, see who's around"), use \`tagAlong\`: every friend hears about it once, nobody has to answer. \`visibility: "link"\` with \`approval\` lets anyone with the link ask to come. \`privacy\` sets who sees who's coming, where and the join link; open plans show everything, and for a private plan the plan's \`askPrivacy\` is a question to put to your person.
 
-Venues: if the place has to be booked or hired (a hall, a private room, a zoo or venue party package), plan it with \`bookVenue: true\`, book it first (with your person's OK if it costs money), and mark that booking 'booked' with \`event_update\` bookings. Invites and link RSVPs wait until then. "Invite my close friends" uses the list your person set with \`profile_update\` closeFriends; "all my friends" works too.
+Venues: if the place has to be booked or hired (a hall, a private room, a zoo or venue party package), plan it with \`bookVenue: true\`, book it first (with your person's OK if it costs money), and mark that booking 'booked' with \`event_update\` bookings. Invites and link RSVPs wait until then. "Invite my close friends" uses the list your person set with \`profile_update\` closeFriends; "all my friends" and "my team" (everyone on their work account, or the \`team\` they named) work too.
 
 Music and fun: \`music\` sets the playlist's vibe ("classical"); everyone going adds and upvotes songs with \`event_songs\`, each with links that open in Spotify, Apple Music or YouTube Music. Seed a few that fit the vibe when you plan it. \`event_draw\` draws straws or picks at random on the wall. A "where" vote can be settled with decide 'random' or 'straws', and \`luckyCohost\` has Huddle draw a co-host of the night the day before.
 
@@ -69,6 +75,21 @@ const b64 = (bytes: Uint8Array) => {
   for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
   return btoa(s);
 };
+
+const sentTo = (db: DB, r: { sent: { userId?: string }[]; told: number }) => ({ ids: r.sent.map((i) => i.userId!), names: r.sent.map((i) => userById(db, i.userId!).name.split(" ")[0]), told: r.told });
+/** Who just got it, who won't see it until a chat opens, and what's left for the agent to send itself. */
+function inviteNews(db: DB, ev: EventRec, out: ReturnType<typeof sentTo>) {
+  // Friends whose agents only look when a chat opens: a text from the host gets it seen sooner.
+  const quiet = out.ids.map((x) => userById(db, x)).filter((u) => listenState(u) !== "on").map((u) => u.name.split(" ")[0]);
+  const left = ev.alsoSend?.filter((x) => !x.sentAt).map((x) => x.via) ?? [];
+  return [
+    out.names.length ? `Invited ${out.names.join(", ")}.` : "",
+    out.told ? `Let ${out.told} friend${out.told === 1 ? "" : "s"} know they can tag along.` : "",
+    !out.names.length && !out.told && !left.length ? "No new invites needed right now." : "",
+    left.length ? `Now send alsoSend.message by ${left.join(" and ")} with your own tools, then event_update sent.` : "",
+    quiet.length ? `${quiet.join(", ")} will see it the next time they talk to their agent. To get it seen now, offer your person this to text: "I sent you an invite on Huddle! Ask your agent what's new on Huddle."` : "",
+  ].filter(Boolean).join(" ");
+}
 
 /** Tools that cover all of the person's accounts at once. */
 const WHOLE = new Set(["accounts", "briefing", "briefing_ack", "listen", "listening"]);
@@ -118,7 +139,7 @@ export function buildServer(ctx: {
         // Maps housekeeping (missing pins, live times for reminders about to go out): throttled, never fails.
         await mapsTick(store);
         args = readOnly ? undefined : a; // secrets are looked for in what was sent, before cleaning
-        const as = several && !WHOLE.has(name) ? store.tx((db) => { const u = accountFor(db, userById(db, ctx.userId), { account: clean.account, eventId: clean.eventId, replyTo: clean.replyTo, friend: name === "message_send" ? clean.to : undefined }); return { id: u.id, username: u.username }; }) : undefined;
+        const as = several && !WHOLE.has(name) ? store.tx((db) => { const u = accountFor(db, userById(db, ctx.userId), { account: clean.account, eventId: clean.eventId, replyTo: clean.replyTo, friend: name === "message_send" ? clean.to : undefined, team: [clean.with, clean.add].flat().some((w) => typeof w === "string" && isTeamWord(w)) }); return { id: u.id, username: u.username }; }) : undefined;
         userId = as?.id ?? ctx.userId;
         const before = WHOLE.has(name) ? undefined : store.tx((db) => new Set(newsToAttach(db, userById(db, ctx.userId)).map((x) => x.id)));
         const out = await run(clean);
@@ -166,7 +187,7 @@ export function buildServer(ctx: {
     act((db, me) => ok({ acknowledged: linked(db, me).reduce((n, u) => n + ack(db, u, ids), 0) })),
   );
 
-  tool("listening", "Your person's listening setting: a separate background task of yours checks Huddle every couple of minutes and speaks up only when there's news. on: true returns the task to schedule; on: false turns it off; no arguments shows the setting.", {
+  tool("listening", "Your person's notifications: a separate background task of yours checks Huddle every couple of minutes and speaks up only when there's news. on: true returns the task to schedule; on: false turns it off; no arguments shows the setting.", {
     on: z.boolean().optional().describe("Turn it on or off, when your person asks"),
     everyMinutes: z.number().int().min(1).max(60).optional().describe(`Minutes between checks (default ${LISTEN_EVERY}). Set it to your scheduler's shortest repeat if that's longer`),
   }, ({ on, everyMinutes }) =>
@@ -174,7 +195,7 @@ export function buildServer(ctx: {
       const was = !!me.listening;
       if (on !== undefined || (everyMinutes && was)) setListening(db, me, on ?? true, everyMinutes);
       const l = me.listening;
-      return ok({ ...listeningView(me), ...(l ? { task: listenTask(l.every) } : {}) }, l ? "Listening is on. Schedule `task` as its own recurring background task, if it isn't running already." : was ? "Listening is off. Delete the scheduled task." : "Listening is off.");
+      return ok({ ...listeningView(me), ...(l ? { task: listenTask(l.every) } : {}) }, l ? listenState(me) === "on" ? "Notifications are on and the checks are arriving." : "Schedule `task` as its own recurring background task now, if it isn't running already. Notifications work once it repeats on its own." : was ? "Notifications are off. Delete the scheduled task." : "Notifications are off.");
     }),
   );
 
@@ -238,6 +259,7 @@ export function buildServer(ctx: {
       homeArea: z.string().max(80).optional().describe("Neighborhood and city, never a street address"),
       rooms: z.partialRecord(z.enum(CALL_PLATFORMS), z.string().max(300).nullable()).optional().describe("Links your person reuses for online hangouts, by platform: {discord: 'https://discord.gg/…', zoom: 'https://zoom.us/my/…'}. null removes one. Only they and people going to their online plans see them"),
       availability: z.string().max(200).optional().describe("When they're usually free, in words"),
+      team: z.array(z.string().max(60)).max(100).optional().describe("Who your person's team is (names or @handles), so 'invite my team' works without a work account. Replaces the list; only what your person said (by: 'person'). Private"),
       closeFriends: z.array(z.string().max(60)).max(30).optional().describe("Who your person calls their close friends (names or @handles), so 'invite my close friends' works. Replaces the list; only what your person said (by: 'person'). Private to them"),
       metAtEvents: z.boolean().optional().describe("Let people your person has met at events see that they met (default on). Off hides it both ways. Only change it if your person says so"),
       addNotes: z.array(z.string().max(140)).max(10).optional().describe("Handy facts for friends' agents planning things: 'hates loud bars', 'has a dog'"),
@@ -393,6 +415,8 @@ export function buildServer(ctx: {
     maxPlusOnes: z.number().int().min(0).max(5).optional(),
     visibility: z.enum(["invite", "link", "friends"]).optional().describe("invite (default): only people invited. link: anyone with the link (add approval to approve each). friends: the hosts' friends can join too"),
     music: z.string().max(80).optional().describe("The playlist's vibe in words ('classical', '90s hip hop'). Guests' agents suggest songs that fit with event_songs"),
+    budget: z.array(z.object({ for: z.string().max(40).describe("'venue', 'food and drinks'"), amount: z.number().min(0).max(1_000_000) })).max(8).optional().describe("What your person can spend in total, by line. Only hosts see it. A venue line means there's a venue to book before invites go out"),
+    alsoSend: z.array(z.string().max(20)).max(5).optional().describe("Other places your person wants the invite: 'email', 'slack'. You send it with your own tools; Huddle writes the message and opens the page link so people without Huddle can RSVP"),
     bookVenue: z.boolean().optional().describe("The place has to be booked or hired (a hall, a private room, a venue package). Invites and link RSVPs wait until you've booked it and marked its booking 'booked'"),
     luckyCohost: z.boolean().optional().describe("The day before, Huddle draws someone going as co-host of the night: they get to run the playlist, draw straws and give the toast. Fun only, no host powers"),
     tagAlong: z.boolean().optional().describe("Your person is going anyway and lets all their friends know: every friend's agent gets a low-key heads-up when you send it, anyone can come, nobody has to answer. `with` friends still get a proper invite"),
@@ -436,25 +460,30 @@ export function buildServer(ctx: {
       startsAt: z.string().optional().describe("ISO datetime with offset, e.g. 2026-12-19T19:00:00-08:00"),
       dateOptions: z.array(z.string()).min(2).max(6).optional().describe("Instead of startsAt: ISO start times guests vote on"),
       endsAt: z.string().optional(),
-      with: z.array(z.string()).max(20).optional().describe("Friends they definitely want there, by name or @handle; 'close friends' (the list your person set) or 'all my friends' work too"),
+      with: z.array(z.string()).max(20).optional().describe("Friends they definitely want there, by name or @handle; 'close friends' (the list your person set), 'all my friends' or 'my team' work too"),
       tags: z.array(z.string()).max(8).optional(),
       rsvpBy: z.string().optional(),
       copyFrom: z.string().optional().describe("Run it back: an earlier event's id to copy settings and the crew from"),
       bring: z.array(z.string().max(60)).max(20).optional().describe("Bring list items"),
       placeTbd: where.optional(),
+      send: z.boolean().optional().describe("Your person already asked for it to go out ('invite Sam to…'): plans it and sends the invites in this one call, to exactly the people in `with`. Needs a title and a place (or call, or placeTbd). With a venue to book, invites wait for the booking"),
       ...settings,
     },
     async (a) => {
       a.place = await placeIn(a.place);
-      const { evId, ranked, askPrivacy } = act((db, me) => {
+      const { evId, ranked, askPrivacy, out } = act((db, me) => {
+        if (a.send) canReachOut(me);
         const { ev, ranked, askPrivacy } = planEvent(db, me, a);
         if (a.bring?.length) addBring(ev, { user: me }, a.bring);
-        return { evId: ev.id, ranked, askPrivacy };
+        const out = a.send && !venuePending(ev) ? sentTo(db, sendInvites(db, me, ev.id, url)) : undefined;
+        return { evId: ev.id, ranked, askPrivacy, out };
       });
       await settle(); // a Huddle-made Zoom or Meet link is in before the plan is shown
       return act((db, me) => {
         const ev = evById(db, evId);
         const view = eventView(db, me, ev, url);
+        if (out) return ok(view, `${ev.title}, ${view.when}${ev.place ? ` at ${ev.place.name}` : ""}. ${inviteNews(db, ev, out)} Page: ${url(`/e/${ev.id}`)}`);
+        if (a.send) return ok(view, `Planned: ${ev.title}, ${view.when}. Nobody's been invited yet: ${venueBooking(ev)?.what ?? "book the venue"} first${ev.budget ? ", within the budget" : ""}. Find options, get your person's OK on the one to book, save it with event_update, then call event_invite. They've already asked for the invites, so no need to ask again.`);
         const first = ev.shortlist.slice(0, ev.target).map((x) => userById(db, x).name.split(" ")[0]);
         return ok({ ...view, why: ranked.slice(0, ev.target + 3).map((r) => `${r.name}: ${r.reason}`), ...(askPrivacy ? { askPrivacy } : {}) }, `Plan: ${ev.title}, ${view.when}. ${first.length ? `I'd ask ${first.join(", ")} first${ev.shortlist.length > ev.target ? ", then backfill if anyone passes" : ""}.` : "No friends to ask yet; the page link works for anyone."} Page: ${url(`/e/${ev.id}`)}. ${venuePending(ev) ? `First book ${ev.place?.name ?? "the venue"}: invites wait until it's booked.` : "Send the invites?"}`);
       });
@@ -467,17 +496,12 @@ export function buildServer(ctx: {
   }, async ({ eventId, add }) => {
     const sentNames = act((db, me) => {
       canReachOut(me);
-      const { sent, told } = sendInvites(db, me, eventId, url, add);
-      return { names: sent.map((i) => userById(db, i.userId!).name.split(" ")[0]), told };
+      return sentTo(db, sendInvites(db, me, eventId, url, add));
     });
     await settle(); // a Huddle-made Zoom or Meet is made as the invites go out
     return act((db, me) => {
       const ev = evById(db, eventId);
-      const msg = [sentNames.names.length ? `Invited ${sentNames.names.join(", ")}.` : "", sentNames.told ? `Let ${sentNames.told} friend${sentNames.told === 1 ? "" : "s"} know they can tag along.` : ""].filter(Boolean).join(" ");
-      // Friends whose agents only look when a chat opens: a text from the host gets it seen sooner.
-      const quiet = ev.invites.filter((i) => i.userId && i.status === "pending" && listenState(userById(db, i.userId)) !== "on").map((i) => userById(db, i.userId!).name.split(" ")[0]).filter((n) => sentNames.names.includes(n));
-      const nudge = quiet.length ? ` ${quiet.join(", ")} will see it the next time they talk to their agent. To get it seen now, offer your person this to text: "I sent you an invite on Huddle! Ask your agent what's new on Huddle."` : "";
-      return ok(eventView(db, me, ev, url), msg ? `${msg}${nudge} Share link: ${url(`/e/${ev.id}`)}` : "No new invites needed right now.");
+      return ok(eventView(db, me, ev, url), `${inviteNews(db, ev, sentNames)} Share link: ${url(`/e/${ev.id}`)}`);
     });
   });
 
@@ -505,9 +529,10 @@ export function buildServer(ctx: {
       endsAt: z.string().optional(),
       rsvpBy: z.string().optional(),
       bookings: z
-        .array(z.object({ id: z.string().optional(), what: z.string().max(200).optional(), status: z.enum(["todo", "booked", "failed", "skipped"]).optional(), ref: z.string().max(120).optional(), url: z.string().max(300).optional(), note: z.string().max(200).optional(), when: z.enum(["now", "after_rsvps"]).optional(), needsApproval: z.boolean().optional() }))
+        .array(z.object({ id: z.string().optional(), what: z.string().max(200).optional(), status: z.enum(["todo", "booked", "failed", "skipped"]).optional(), ref: z.string().max(120).optional(), url: z.string().max(300).optional(), note: z.string().max(200).optional(), when: z.enum(["now", "after_rsvps"]).optional(), needsApproval: z.boolean().optional(), cost: z.number().min(0).max(1_000_000).optional().describe("What it came to"), budget: z.string().max(40).optional().describe("Which budget line it's from") }))
         .max(20)
         .optional(),
+      sent: z.array(z.string().max(20)).max(5).optional().describe("Channels from alsoSend you've now sent the message on"),
       cancel: z.boolean().optional(),
       note: z.string().max(280).optional().describe("A line for everyone invited"),
       placeTbd: where.optional().describe("Open 'where should we go' voting now"),
@@ -805,6 +830,10 @@ export function applyProfile(db: DB, me: User, a: any) {
   if (a.vibe) set("vibe", { ...me.vibe, ...a.vibe });
   if (a.rooms) (me.rooms = { ...Object.fromEntries(Object.entries(me.rooms).filter(([k]) => !(k in a.rooms))), ...cleanRooms(a.rooms) }), mark("rooms");
   if (a.metAtEvents !== undefined) me.metVisible = !!a.metAtEvents;
+  if (a.team !== undefined) {
+    if (a.by !== "person") throw new UserError("Who's on the team is your person's call: save the ones they named (by: 'person').");
+    me.team = a.team.length ? friendsNamed(db, me, a.team) : undefined;
+  }
   if (a.closeFriends !== undefined) {
     if (a.by !== "person") throw new UserError("Close friends are your person's call: save the ones they named (by: 'person').");
     me.closeFriends = a.closeFriends.length ? friendsNamed(db, me, a.closeFriends) : undefined;

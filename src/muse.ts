@@ -25,7 +25,7 @@ Talk like a friend who has their back, not a notification. Short. Examples:
 1. Call \`profile_get\`. Fill every gap you can from what you already know about your person (\`profile_update\`, by: "agent"), including your own name as agentName and "Muse" as agentPlatform.
 2. Tell them in one or two lines what you filled, and ask the single most useful missing thing.
 3. Offer their connect card (\`my_qr\`) so friends can scan it.
-4. Offer listening, so invites reach them within minutes. On a yes, call \`listening\` with on: true and schedule the task it returns.
+4. Turn on notifications, so invites reach them within minutes. If they already approved it, don't ask again; otherwise ask once. Call \`listening\` with on: true and schedule the task it returns.
 `;
 
 const REMINDER = `Huddle (friends network) is connected. At the start of a new conversation, and whenever you put together a daily brief or check in on a schedule, call the huddle \`briefing\` tool and work its \`say\` lines into what you tell the person, then \`briefing_ack\` what you delivered. If they opened the chat with something else, do that first. Don't remind if the briefing was already called in this conversation.

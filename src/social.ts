@@ -121,9 +121,11 @@ export const areFriends = (db: DB, a: string, b: string) => !!friendship(db, a, 
 const CLOSE = ["close friends", "my close friends", "close friend", "besties", "inner circle", "my inner circle"];
 const ALL_FRIENDS = ["all my friends", "all friends", "my friends", "everyone", "all"];
 
-export const isGroupWord = (w: string) => CLOSE.includes(norm(w)) || ALL_FRIENDS.includes(norm(w));
+const TEAM = ["my team", "the team", "our team", "team", "whole team", "the whole team", "team members", "all team members", "all the team members", "coworkers", "my coworkers", "colleagues", "my colleagues", "everyone at work"];
+export const isTeamWord = (w: string) => TEAM.includes(norm(w));
+export const isGroupWord = (w: string) => CLOSE.includes(norm(w)) || ALL_FRIENDS.includes(norm(w)) || isTeamWord(w);
 
-/** Names, @handles, "close friends" (the list your person set) or "all my friends", as friend ids. */
+/** Names, @handles, "close friends" (the list your person set), "my team" or "all my friends", as friend ids. */
 export function friendsNamed(db: DB, me: User, names: string[]): string[] {
   const out: string[] = [];
   for (const w of names) {
@@ -132,6 +134,10 @@ export function friendsNamed(db: DB, me: User, names: string[]): string[] {
       const close = (me.closeFriends ?? []).filter((x) => areFriends(db, me.id, x));
       if (!close.length) fail("Your person hasn't said who their close friends are. Ask them, then save it with profile_update closeFriends (by: 'person').");
       out.push(...close);
+    } else if (isTeamWord(w)) {
+      const team = me.team ? me.team.filter((x) => areFriends(db, me.id, x)) : me.accountKind === "work" ? friendIds(db, me.id) : [];
+      if (!team.length) fail(me.accountKind === "work" ? "No one from work is connected on Huddle yet. The page link works for everyone: plan it with alsoSend." : "Your person hasn't said who's on their team. Ask them once, then save it with profile_update team (by: 'person'). On a work account it's everyone connected there.");
+      out.push(...team);
     } else if (ALL_FRIENDS.includes(q)) out.push(...friendIds(db, me.id));
     else out.push(findFriend(db, me, w).id);
   }

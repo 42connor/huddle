@@ -17,7 +17,7 @@ export const listenTask = (every: number) =>
 
 /** One setting for the person, whichever of their accounts it's set from. */
 export function setListening(db: DB, me: User, on: boolean, every?: number) {
-  const l = on ? { since: me.listening?.since ?? iso(), every: every ?? me.listening?.every ?? LISTEN_EVERY, lastAt: me.listening?.lastAt } : undefined;
+  const l = on ? { since: me.listening?.since ?? iso(), every: every ?? me.listening?.every ?? LISTEN_EVERY, lastAt: me.listening?.lastAt, runs: me.listening?.runs } : undefined;
   for (const u of linked(db, me)) (u.listening = l && { ...l }), (u.listenNo = !on || undefined), (u.listenYes = undefined);
 }
 
@@ -26,13 +26,16 @@ export function answerListening(db: DB, me: User, yes: boolean) {
   if (!yes) return setListening(db, me, false);
   for (const u of linked(db, me)) if (!u.listening) (u.listenYes = true), (u.listenNo = undefined);
 }
-const START = "Your person said yes to listening on the Huddle website. Start it now: call `listening` with on: true and schedule the task it returns.";
+const KEEP = "A scheduled run starts fresh, so it needs Huddle as a saved connector. If you're calling this through one, that's done; if your person only pasted the link in a chat, have them add it as a connector or put it in your secure storage first.";
+const START = `Your person already approved notifications on the Huddle website, so no need to ask again. Turn them on now: call \`listening\` with on: true and schedule the task it returns. ${KEEP}`;
 
-/** on: checking on time. stopped: turned on, but the checks aren't arriving. */
-export function listenState(me: User): "on" | "stopped" | "off" {
+const grace = (every: number) => Math.max(15, every * 5) * 60_000;
+/** on: checks keep arriving on a timer. starting: turned on, not seen to repeat yet. stopped: the checks aren't arriving. */
+export function listenState(me: User): "on" | "starting" | "stopped" | "off" {
   const l = me.listening;
   if (!l) return "off";
-  return Date.now() - +new Date(l.lastAt ?? l.since) > Math.max(15, l.every * 5) * 60_000 ? "stopped" : "on";
+  if (Date.now() - +new Date(l.lastAt ?? l.since) > grace(l.every)) return "stopped";
+  return (l.runs ?? 0) >= 2 ? "on" : "starting";
 }
 
 export function listeningView(me: User) {
@@ -43,9 +46,9 @@ export function listeningView(me: User) {
 /** For the briefing: what the agent should do so news reaches its person without them asking. */
 export function listenSetup(me: User) {
   const st = listenState(me);
-  if (st === "stopped") return { state: st, do: "Listening is on, but the checks stopped arriving. Create the background task again from `task`.", task: listenTask(me.listening!.every) };
+  if (st === "stopped") return { state: st, do: `Notifications are on, but the checks aren't arriving. Create the background task again from \`task\`. ${KEEP}`, task: listenTask(me.listening!.every) };
   if (st === "off" && me.listenYes) return { state: st, do: START };
-  if (st === "off" && !me.listenNo) return { state: st, do: "Invites only reach your person when a chat happens to open Huddle. Offer listening now; on a yes, call `listening` with on: true and schedule the task it returns. On a no, call it with on: false." };
+  if (st === "off" && !me.listenNo) return { state: st, do: `Invites only reach your person when a chat happens to open Huddle. Ask once: "Turn on notifications?" On a yes, call \`listening\` with on: true and schedule the task it returns. On a no, call it with on: false. ${KEEP}` };
 }
 
 const view = (db: DB, x: InboxItem, several: boolean) => ({
@@ -63,7 +66,14 @@ const order = (a: InboxItem, b: InboxItem) => Number(b.urgent) - Number(a.urgent
 export function listen(db: DB, me: User) {
   if (!me.listening) return undefined;
   const mine = linked(db, me);
-  for (const u of mine) if (u.listening) u.listening.lastAt = iso();
+  for (const u of mine)
+    if (u.listening) {
+      const l = u.listening;
+      // One check by hand proves nothing; a few in a row, spaced like a timer, do.
+      const gap = l.lastAt ? Date.now() - +new Date(l.lastAt) : Infinity;
+      l.runs = gap > grace(l.every) ? 0 : gap < 45_000 ? l.runs ?? 0 : (l.runs ?? 0) + 1;
+      l.lastAt = iso();
+    }
   const all = mine.flatMap((u) => freshItems(db, u, db.inbox.filter((x) => x.userId === u.id && !x.ackAt && NEWS.has(x.kind))));
   // An invite nobody answered comes up once more as its answer-by time gets close.
   const t = Date.now();

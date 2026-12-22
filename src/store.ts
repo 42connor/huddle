@@ -118,7 +118,7 @@ export interface User {
   filledBy: Record<string, "agent" | "person" | "admin">;
   lastBriefingAt?: string;
   /** Their agent checks for news every few minutes in the background (listen.ts). Unset means off. */
-  listening?: { since: string; every: number; lastAt?: string };
+  listening?: { since: string; every: number; lastAt?: string; /** Checks in a row that came on a timer's rhythm. */ runs?: number };
   /** They said yes to listening on the website; their agent still has to start it. */
   listenYes?: boolean;
   /** They turned listening off, so their agent stops offering it. */
@@ -129,6 +129,8 @@ export interface User {
   metVisible?: boolean;
   /** Friends your person calls their close friends, in their own words. Private: only they and their agent see it. */
   closeFriends?: string[];
+  /** Who "my team" is, when they don't have a work account (there, it's everyone connected). Private, like closeFriends. */
+  team?: string[];
   /** The person's other accounts share this (accounts.ts). Private: friends never see it. */
   personId?: string;
   accountKind?: "work" | "personal";
@@ -194,6 +196,9 @@ export interface Booking {
   ref?: string;
   url?: string;
   note?: string;
+  /** What it came to, and which line of the event's budget it's from. Hosts only. */
+  cost?: number;
+  budget?: string;
 }
 
 /** "u:<userId>" for members, "g:<inviteId>" for link guests. Who voted, reacted, claimed, posted. */
@@ -370,6 +375,10 @@ export interface EventRec {
   /** A Zoom meeting or Meet that Huddle made on the host's account for `call`. */
   meeting?: Meeting;
   budgetPerPerson?: number;
+  /** What the host can spend, by line ("venue", "food and drinks"). Hosts only. */
+  budget?: { for: string; amount: number }[];
+  /** Where else the host's agent sends the invite with its own tools (email, Slack). Huddle only writes the message. */
+  alsoSend?: { via: string; sentAt?: string }[];
   /** How many people the host's agent tries to get through invite waves, not counting hosts. */
   target: number;
   /** Hard limit on yes spots (guests plus their +1s). Defaults to target. */

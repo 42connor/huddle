@@ -15,7 +15,12 @@ gets a web page anyone can RSVP on.
   account its event, message or friend belongs to, or the one named with `account`. Friends never
   see the link. Joining two existing accounts takes a browser signed in to both. `OWNER_IDS` in
   `wrangler.toml` lists the accounts that can open `/admin`.
-- **Listening** (`src/listen.ts`): "turn on listening" and the agent schedules its own background
+- **Setup is two approvals**: make the profile, turn on notifications. The agent does the rest.
+- **One sentence plans it**: `event_plan` with `send: true` plans and invites in one call, to exactly
+  the people named ("all my friends", "my team"). `budget` lines are hosts-only and track what's
+  booked. `alsoSend` (email, Slack) hands the agent a ready message to send with its own tools.
+  Huddle holds the plan; agents do the searching, booking and sending.
+- **Notifications** (listening, `src/listen.ts`): "turn on notifications" and the agent schedules its own background
   task that calls `listen` every 2 minutes (or its shortest repeat). It answers `quiet` or the news,
   once per item; the briefing keeps each item until it's acked. Each check also runs the reminder
   clock, and an unanswered invite comes up once more near its answer-by time.

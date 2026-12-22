@@ -404,8 +404,8 @@ export function makeApp(opts: AppOptions): Handler {
           return text("Not found", 404);
         }
         if (path === "/me/ack" && method === "POST") return tx((db, me) => ack(db, me!, pending(db, me!).map((x) => x.id))), redirect("/me");
-        if (path === "/me/listening/on" && method === "POST") return tx((db, me) => answerListening(db, me!, true)), flash('Saved. Now tell your agent: "turn on listening for Huddle".'), redirect("/me");
-        if (path === "/me/listening/off" && method === "POST") return tx((db, me) => setListening(db, me!, false)), flash("Listening is off."), redirect("/me");
+        if (path === "/me/listening/on" && method === "POST") return tx((db, me) => answerListening(db, me!, true)), flash('Saved. Now tell your agent: "turn on Huddle notifications".'), redirect("/me");
+        if (path === "/me/listening/off" && method === "POST") return tx((db, me) => setListening(db, me!, false)), flash("Notifications are off."), redirect("/me");
         if ((m = path.match(/^\/me\/accounts\/(switch|link|add|kind|unlink)$/)) && method === "POST") {
           const f = await form();
           const what = m[1];
